@@ -1,17 +1,17 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.emanuele-em/kanzo",
-  "title": "Kanzo",
+  "name": "io.github.gidehault/fuda",
+  "title": "Fuda",
   "description": "Self-hosted kanban for humans and agents. One 4.7 MB binary, starts in 3 ms, zero setup.",
   "repository": {
-    "url": "https://github.com/emanuele-em/kanzo",
+    "url": "https://github.com/gidehault/fuda",
     "source": "github"
   },
   "version": "0.4.2",
   "packages": [
     {
       "registryType": "cargo",
-      "identifier": "kanzo",
+      "identifier": "fuda",
       "version": "0.4.2",
       "transport": { "type": "stdio" },
       "packageArguments": [{ "type": "positional", "value": "mcp" }]

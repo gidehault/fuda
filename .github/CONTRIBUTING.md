@@ -1,5 +1,7 @@
 # Contributing to Kanzo
 
+> Fuda fork: this is the upstream Kanzo guide, kept as is. It still applies to the fork; see also [`CLAUDE.md`](../CLAUDE.md) and [`docs/fork/ROADMAP.md`](../docs/fork/ROADMAP.md).
+
 Thanks for helping. Kanzo is small on purpose: every change is weighed by how light and fast it keeps the board, and how few tokens it costs agents.
 
 - **A bug or an idea:** open an issue first for anything bigger than a small fix, so we can agree on the approach.

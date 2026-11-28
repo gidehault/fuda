@@ -1,3 +1,5 @@
+> Fuda fork: this translation is upstream Kanzo's, and its install commands install Kanzo. See [README.md](README.md) for the fork notice and how to install Fuda.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/img/kanzo-dark.jpg">
