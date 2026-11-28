@@ -5,12 +5,12 @@ use anyhow::{Context, Result, bail};
 
 use crate::home::{Home, output};
 
-const LABEL: &str = "com.github.emanuele-em.kanzo";
-const UNIT: &str = "kanzo.service";
-const TASK: &str = "Kanzo";
+const LABEL: &str = "com.github.gidehault.fuda";
+const UNIT: &str = "fuda.service";
+const TASK: &str = "Fuda";
 
 pub fn install(home: &Home) -> Result<()> {
-    let exe = std::env::current_exe().context("cannot find the kanzo program")?;
+    let exe = std::env::current_exe().context("cannot find the fuda program")?;
     if cfg!(target_os = "macos") {
         install_launchd(home, &exe)
     } else if cfg!(target_os = "linux") {
@@ -18,7 +18,7 @@ pub fn install(home: &Home) -> Result<()> {
     } else if cfg!(windows) {
         install_task(home, &exe)
     } else {
-        bail!("kanzo service supports macOS, Linux and Windows; start `kanzo --no-open` with your own service manager")
+        bail!("fuda service supports macOS, Linux and Windows; start `fuda --no-open` with your own service manager")
     }
 }
 
@@ -30,10 +30,12 @@ pub fn uninstall() -> Result<()> {
     } else if cfg!(windows) {
         uninstall_task()
     } else {
-        bail!("kanzo service supports macOS, Linux and Windows")
+        bail!("fuda service supports macOS, Linux and Windows")
     }
 }
 
+// Only Windows boards restart through it, since `fuda update` installs nothing.
+#[cfg_attr(unix, allow(dead_code))]
 pub fn restart() -> Result<bool> {
     if cfg!(target_os = "macos") && plist_path()?.exists() {
         run("launchctl", &["kickstart", "-k", &format!("{}/{LABEL}", launchd_domain()?)])?;
@@ -103,7 +105,7 @@ fn plist(exe: &Path, dir: &Path, log: &Path) -> String {
 }
 
 fn install_launchd(home: &Home, exe: &Path) -> Result<()> {
-    let log = home_dir()?.join("Library/Logs/kanzo.log");
+    let log = home_dir()?.join("Library/Logs/fuda.log");
     let path = plist_path()?;
     std::fs::create_dir_all(path.parent().expect("plist path has a parent"))?;
     let domain = launchd_domain()?;
@@ -112,7 +114,7 @@ fn install_launchd(home: &Home, exe: &Path) -> Result<()> {
     std::fs::write(&path, plist(exe, &home.dir, &log)).with_context(|| format!("cannot write {}", path.display()))?;
     run("launchctl", &["bootstrap", &domain, &path.to_string_lossy()])?;
     println!(
-        "Kanzo now starts at login and is running at http://localhost:{}\nLogs: {}",
+        "Fuda now starts at login and is running at http://localhost:{}\nLogs: {}",
         home.config.port,
         log.display()
     );
@@ -124,9 +126,9 @@ fn uninstall_launchd() -> Result<()> {
     let _ = Command::new("launchctl").args(["bootout", &format!("{}/{LABEL}", launchd_domain()?)]).output();
     if path.exists() {
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
-        println!("Removed the Kanzo LaunchAgent; the board no longer starts at login.");
+        println!("Removed the Fuda LaunchAgent; the board no longer starts at login.");
     } else {
-        println!("The Kanzo LaunchAgent was not installed.");
+        println!("The Fuda LaunchAgent was not installed.");
     }
     Ok(())
 }
@@ -146,7 +148,7 @@ fn systemd_quote(s: &str) -> String {
 fn unit(exe: &Path, dir: &Path) -> String {
     format!(
         "[Unit]\n\
-         Description=Kanzo board\n\
+         Description=Fuda board\n\
          After=network.target\n\
          \n\
          [Service]\n\
@@ -169,8 +171,8 @@ fn install_systemd(home: &Home, exe: &Path) -> Result<()> {
     // Restart rather than start, so a changed path or data folder takes effect.
     run("systemctl", &["--user", "restart", UNIT])?;
     println!(
-        "Kanzo now starts at login and is running at http://localhost:{}\n\
-         Logs: journalctl --user -u kanzo\n\
+        "Fuda now starts at login and is running at http://localhost:{}\n\
+         Logs: journalctl --user -u fuda\n\
          To start it at boot without logging in (a board with no screen): sudo loginctl enable-linger $USER",
         home.config.port
     );
@@ -183,9 +185,9 @@ fn uninstall_systemd() -> Result<()> {
     if path.exists() {
         std::fs::remove_file(&path).with_context(|| format!("cannot remove {}", path.display()))?;
         let _ = Command::new("systemctl").args(["--user", "daemon-reload"]).output();
-        println!("Removed the Kanzo service; the board no longer starts at login.");
+        println!("Removed the Fuda service; the board no longer starts at login.");
     } else {
-        println!("The Kanzo service was not installed.");
+        println!("The Fuda service was not installed.");
     }
     Ok(())
 }
@@ -201,7 +203,7 @@ fn restart_task() -> Result<()> {
     // takes the processes in it along.
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
-    output(&mut cmd).context("cannot restart the Kanzo task")?;
+    output(&mut cmd).context("cannot restart the Fuda task")?;
     Ok(())
 }
 
@@ -260,7 +262,7 @@ fn account() -> Result<String> {
 
 fn install_task(home: &Home, exe: &Path) -> Result<()> {
     let user = account()?;
-    let xml = std::env::temp_dir().join("kanzo-task.xml");
+    let xml = std::env::temp_dir().join("fuda-task.xml");
     // schtasks reads the XML as UTF-16, as the declaration says.
     let utf16: Vec<u8> =
         std::iter::once(0xFEFF).chain(task(exe, &home.dir, &user).encode_utf16()).flat_map(u16::to_le_bytes).collect();
@@ -271,8 +273,8 @@ fn install_task(home: &Home, exe: &Path) -> Result<()> {
     // Restart rather than start, so a changed path or data folder takes effect.
     restart_task()?;
     println!(
-        "Kanzo now starts at login and is running at http://localhost:{}\n\
-         It has no window and no log; to see its errors, run `kanzo service uninstall`, then `kanzo --no-open`.",
+        "Fuda now starts at login and is running at http://localhost:{}\n\
+         It has no window and no log; to see its errors, run `fuda service uninstall`, then `fuda --no-open`.",
         home.config.port
     );
     Ok(())
@@ -280,12 +282,12 @@ fn install_task(home: &Home, exe: &Path) -> Result<()> {
 
 fn uninstall_task() -> Result<()> {
     if !task_exists() {
-        println!("The Kanzo task was not installed.");
+        println!("The Fuda task was not installed.");
         return Ok(());
     }
     let _ = Command::new("schtasks").args(["/end", "/tn", TASK]).output();
     run("schtasks", &["/delete", "/tn", TASK, "/f"])?;
-    println!("Removed the Kanzo task; the board no longer starts at login.");
+    println!("Removed the Fuda task; the board no longer starts at login.");
     Ok(())
 }
 

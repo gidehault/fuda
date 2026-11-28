@@ -1,12 +1,12 @@
 [package]
-name = "kanzo"
+name = "fuda"
 version = "0.4.2"
 edition = "2024"
 rust-version = "1.89"
-description = "Self-hosted kanban for humans and agents. One 4.7 MB binary, starts in 3 ms, zero setup."
+description = "Self-hosted kanban for humans and agents. One 4.7 MB binary, starts in 3 ms, zero setup. A fork of Kanzo."
 license = "AGPL-3.0-only"
-repository = "https://github.com/emanuele-em/kanzo"
-homepage = "https://github.com/emanuele-em/kanzo"
+repository = "https://github.com/gidehault/fuda"
+homepage = "https://github.com/gidehault/fuda"
 readme = "README.md"
 keywords = ["kanban", "mcp", "agents", "todo", "claude"]
 categories = ["command-line-utilities", "development-tools"]

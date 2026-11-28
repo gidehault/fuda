@@ -74,7 +74,7 @@ impl TaskOut {
 
 pub fn export(home: &Home, format: Format, project: Option<&str>, output: Option<&Path>) -> Result<()> {
     if let Net::Joined(host) = Net::load(home) {
-        bail!("This computer uses the board at {host}: run kanzo export on that computer, or kanzo leave first.");
+        bail!("This computer uses the board at {host}: run fuda export on that computer, or fuda leave first.");
     }
     let store = home.store()?;
     let board = collect(&store, project, &home.images())?;
@@ -113,7 +113,7 @@ fn collect(store: &Store, only: Option<&str>, images: &Path) -> Result<Board> {
 }
 
 fn markdown(board: &Board) -> String {
-    let mut md = format!("# Kanzo board\n\nExported {}.\n", short_time(&board.exported_at));
+    let mut md = format!("# Fuda board\n\nExported {}.\n", short_time(&board.exported_at));
     for p in &board.projects {
         let links: Vec<String> =
             p.project.repos.iter().zip(&p.project.repo_urls).map(|(r, url)| format!("[{r}]({url})")).collect();
@@ -276,9 +276,9 @@ mod tests {
         home.store().unwrap().create_project("local", "Local", None).unwrap();
         let out = tmp.path().join("board.json");
 
-        std::fs::write(home.dir.join("network"), "join 192.168.0.12:4242\n").unwrap();
+        std::fs::write(home.dir.join("network"), "join 192.168.0.12:4243\n").unwrap();
         let err = export(&home, Format::Json, None, Some(&out)).unwrap_err().to_string();
-        assert!(err.contains("192.168.0.12:4242") && err.contains("kanzo leave"), "{err}");
+        assert!(err.contains("192.168.0.12:4243") && err.contains("fuda leave"), "{err}");
         assert!(!out.exists());
 
         std::fs::write(home.dir.join("network"), "share\n").unwrap();

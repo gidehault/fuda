@@ -29,10 +29,10 @@ const ZH_CN = {
   "Show only the tasks that match, like tag:bug or -status:done (f)": "只显示匹配的任务，例如 tag:bug 或 -status:done（f）",
   "Show only human tasks (h)": "只显示人工任务（h）",
   "Show only human tasks": "只显示人工任务",
-  "Board not reachable — is kanzo running?": "看板连不上——kanzo 还在运行吗？",
+  "Board not reachable — is fuda running?": "看板连不上——fuda 还在运行吗？",
 
   // Columns and cards.
-  "Welcome to Kanzo": "欢迎使用 Kanzo",
+  "Welcome to Fuda": "欢迎使用 Fuda",
   "Create your first project in the sidebar. Link it to a git repo and agents working in that repo will find it on their own.":
     "在侧边栏创建你的第一个项目。把它关联到 git 仓库，在那个仓库里干活的智能体会自己找到它。",
   "Show older": "显示更早的",
@@ -157,7 +157,7 @@ const ZH_CN = {
   "Update shared board to {0}": "将共享看板更新到 {0}",
   "The shared board has {0}": "共享看板的版本是 {0}",
   "Update the shared board from {0} to {1}? It restarts, which takes a few seconds.": "将共享看板从 {0} 更新到 {1}？它会重启，需要几秒钟。",
-  "Kanzo {0} is installed on the shared board. Restart Kanzo there to use it.": "Kanzo {0} 已安装到共享看板。在那台电脑上重启 Kanzo 即可使用。",
+  "Fuda {0} is installed on the shared board. Restart Fuda there to use it.": "Fuda {0} 已安装到共享看板。在那台电脑上重启 Fuda 即可使用。",
   "Stop sharing to join another board": "先停止共享，才能加入其他看板",
   "The address the sharing computer shows": "共享方电脑显示的地址",
   "Address of the sharing computer": "共享方电脑的地址",
@@ -214,16 +214,13 @@ const ZH_CN = {
   "Check for updates": "检查更新",
   "Update to {0}": "更新到 {0}",
   "You have {0}": "当前版本 {0}",
-  "Update Kanzo from {0} to {1}? The board restarts, which takes a few seconds.":
-    "把 Kanzo 从 {0} 更新到 {1}？看板会重启，需要几秒钟。",
-  "Checking for updates…": "正在检查更新…",
-  "Kanzo {0} is out (you have {1}). Download and install it now? The board restarts.":
-    "Kanzo {0} 已发布（当前为 {1}）。现在下载并安装吗？看板会重启。",
-  "Kanzo is up to date ({0})": "Kanzo 已是最新版本（{0}）",
-  "Can't reach GitHub to check for updates": "连不上 GitHub，无法检查更新",
+  "Update Fuda from {0} to {1}? The board restarts, which takes a few seconds.":
+    "把 Fuda 从 {0} 更新到 {1}？看板会重启，需要几秒钟。",
+  "Fuda is a fork of Kanzo without releases: update it from its source repository":
+    "Fuda 是 Kanzo 的分支，没有发布版本：请从它的源码仓库更新",
   "Updating…": "正在更新…",
-  "Restart Kanzo to finish": "重启 Kanzo 完成更新",
-  "Kanzo {0} is installed. Restart Kanzo to use it.": "Kanzo {0} 已安装，重启 Kanzo 后生效。",
+  "Restart Fuda to finish": "重启 Fuda 完成更新",
+  "Fuda {0} is installed. Restart Fuda to use it.": "Fuda {0} 已安装，重启 Fuda 后生效。",
 
   // New project dialog.
   "The slug starts each task's key, like api#12.": "slug 构成任务键的前缀，如 api#12。",

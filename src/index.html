@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Kanzo</title>
+<title>Fuda</title>
 <link rel="icon" href="/logo.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/icon.png">
@@ -580,7 +580,7 @@ html:not(.ready) aside { visibility: hidden; }
 <aside>
   <div class="brand">
     <img src="/logo.png" alt="">
-    Kanzo
+    Fuda
     <button class="ghost" id="search-open" title="Search (/ or ⌘K)" aria-label="Search tasks"><span class="icon" data-icon="search"></span></button>
     <button class="ghost" id="rail" title="Toggle the sidebar" aria-label="Toggle the sidebar"><span class="icon" data-icon="sidebar"></span></button>
   </div>
@@ -700,10 +700,10 @@ html:not(.ready) aside { visibility: hidden; }
       <form class="settings-pane" data-section="sync" id="sync-form">
         <h3>Sync</h3>
         <p>Keep this board the same on all your machines through a private git repo you own. Use the same repo on each machine.</p>
-        <input class="field" id="sync-url" placeholder="https://github.com/you/kanzo-data" autocomplete="off" spellcheck="false" aria-label="Repository URL">
+        <input class="field" id="sync-url" placeholder="https://github.com/you/fuda-data" autocomplete="off" spellcheck="false" aria-label="Repository URL">
         <p class="error" id="sync-error" hidden></p>
         <div class="row">
-          <span id="sync-create">Create a private repo on <a href="https://github.com/new?name=kanzo-data&amp;visibility=private" target="_blank" rel="noopener">GitHub</a> or <a href="https://gitlab.com/projects/new#blank_project" target="_blank" rel="noopener">GitLab</a></span>
+          <span id="sync-create">Create a private repo on <a href="https://github.com/new?name=fuda-data&amp;visibility=private" target="_blank" rel="noopener">GitHub</a> or <a href="https://gitlab.com/projects/new#blank_project" target="_blank" rel="noopener">GitLab</a></span>
           <button class="btn primary" type="submit" id="sync-save">Save and sync</button>
         </div>
       </form>
@@ -718,7 +718,7 @@ html:not(.ready) aside { visibility: hidden; }
         </div>
         <h3>What's new?</h3>
         <div class="md" id="whats-new"></div>
-        <div class="row"><a href="https://github.com/emanuele-em/kanzo/releases" target="_blank" rel="noopener">All releases</a></div>
+        <div class="row"><a href="https://github.com/gidehault/fuda/blob/main/CHANGELOG.md" target="_blank" rel="noopener">Full changelog</a></div>
       </section>
     </div>
   </div>
@@ -772,7 +772,7 @@ html:not(.ready) aside { visibility: hidden; }
   </div>
 </div>
 
-<div class="offline" id="offline" hidden>Board not reachable — is kanzo running?</div>
+<div class="offline" id="offline" hidden>Board not reachable — is fuda running?</div>
 
 <script src="/app.js"></script>
 </body>

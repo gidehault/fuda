@@ -514,6 +514,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "fuda"
+version = "0.4.2"
+dependencies = [
+ "anyhow",
+ "axum",
+ "base64",
+ "clap",
+ "dirs",
+ "getrandom",
+ "if-addrs",
+ "libc",
+ "p256",
+ "rmcp",
+ "rusqlite",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "toml",
+]
+
+[[package]]
 name = "futures"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -820,31 +845,6 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "kanzo"
-version = "0.4.2"
-dependencies = [
- "anyhow",
- "axum",
- "base64",
- "clap",
- "dirs",
- "getrandom",
- "if-addrs",
- "libc",
- "p256",
- "rmcp",
- "rusqlite",
- "schemars",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "tokio",
- "tokio-util",
- "toml",
 ]
 
 [[package]]

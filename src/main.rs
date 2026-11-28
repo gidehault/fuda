@@ -20,11 +20,11 @@ use crate::home::Home;
 
 /// Self-hosted kanban for humans and agents.
 ///
-/// Run `kanzo` to open the board. Agents connect with `kanzo mcp`.
+/// Run `fuda` to open the board. Agents connect with `fuda mcp`.
 #[derive(Parser)]
-#[command(name = "kanzo", version)]
+#[command(name = "fuda", version)]
 struct Cli {
-    /// Data folder [default: $KANZO_HOME, then ~/kanzo]
+    /// Data folder [default: $FUDA_HOME, then ~/fuda]
     #[arg(long, global = true, value_name = "DIR")]
     home: Option<PathBuf>,
 
@@ -51,7 +51,7 @@ enum Command {
     },
     /// Commit the data folder and pull or push it with its git remote
     Sync {
-        /// Sync with this git repo from now on, like https://github.com/you/kanzo-data or you/kanzo-data
+        /// Sync with this git repo from now on, like https://github.com/you/fuda-data or you/fuda-data
         #[arg(long, value_name = "URL")]
         repo: Option<String>,
         /// When both sides changed, keep this machine's board and overwrite the remote
@@ -80,12 +80,12 @@ enum Command {
     },
     /// Use the board another computer shares, from this computer's board and agents
     Join {
-        /// The address `kanzo share on` printed there, like 192.168.0.12
+        /// The address `fuda share on` printed there, like 192.168.0.12
         host: String,
     },
     /// Stop using the shared board, and go back to this computer's own
     Leave,
-    /// Install the latest release over this Kanzo, and restart the board's service
+    /// Explain how to update Fuda, which has no releases
     Update,
     /// Start the board automatically at login
     Service {
@@ -126,7 +126,7 @@ fn main() -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("kanzo: {e:#}");
+            eprintln!("fuda: {e:#}");
             ExitCode::FAILURE
         }
     }
@@ -149,7 +149,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         None => web::serve(home, !cli.no_open).await,
         Some(Command::Mcp) => mcp::serve(home).await,
         Some(Command::Init { .. }) => {
-            println!("Kanzo data folder ready at {}", home.dir.display());
+            println!("Fuda data folder ready at {}", home.dir.display());
             Ok(())
         }
         Some(Command::Sync { repo, keep_local, keep_remote }) => {
@@ -183,20 +183,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 fn update_kanzo() -> anyhow::Result<()> {
-    let Some(latest) = update::latest(true) else {
-        anyhow::bail!("can't reach GitHub to check for updates");
-    };
-    if !update::newer(&latest) {
-        println!("Kanzo is up to date ({}).", update::CURRENT);
-        return Ok(());
-    }
-    println!("Installing Kanzo {latest} (you have {})…", update::CURRENT);
-    update::install().map_err(anyhow::Error::msg)?;
-    if service::restart()? {
-        println!("Updated to {latest}, and restarted the board.");
-    } else {
-        println!("Updated to {latest}.");
-    }
+    println!("{}", update::NO_RELEASES);
     Ok(())
 }
 

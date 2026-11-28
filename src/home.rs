@@ -10,21 +10,21 @@ use serde::Deserialize;
 
 use crate::store::{self, ImagesOf, Store};
 
-pub const DEFAULT_PORT: u16 = 4242;
+pub const DEFAULT_PORT: u16 = 4243;
 
-const CONFIG_TEMPLATE: &str = r#"# Kanzo settings.
+const CONFIG_TEMPLATE: &str = r#"# Fuda settings.
 
 # Port for the board at http://localhost:<port>.
-port = 4242
+port = 4243
 
 # Address the board listens on. 127.0.0.1 keeps it on this machine. Use
-# "0.0.0.0" to open it from other devices, for example when Kanzo runs on a
+# "0.0.0.0" to open it from other devices, for example when Fuda runs on a
 # Raspberry Pi with no screen. There are no logins: anyone who can reach the
 # port can read and change the board, and use its MCP endpoint.
 listen = "127.0.0.1"
 
 # Also serve MCP over HTTP at http://localhost:<port>/mcp, for agents
-# that cannot start `kanzo mcp` themselves.
+# that cannot start `fuda mcp` themselves.
 mcp_http = true
 
 # Names a reverse proxy on this machine passes the board on under, like
@@ -91,11 +91,11 @@ impl Home {
         if let Some(dir) = flag {
             return Ok(dir);
         }
-        if let Some(dir) = std::env::var_os("KANZO_HOME").filter(|v| !v.is_empty()) {
+        if let Some(dir) = std::env::var_os("FUDA_HOME").filter(|v| !v.is_empty()) {
             return Ok(PathBuf::from(dir));
         }
-        let home = dirs::home_dir().context("cannot find your home folder; set KANZO_HOME")?;
-        Ok(home.join("kanzo"))
+        let home = dirs::home_dir().context("cannot find your home folder; set FUDA_HOME")?;
+        Ok(home.join("fuda"))
     }
 
     pub fn open(dir: PathBuf) -> Result<Self> {
@@ -171,11 +171,11 @@ impl Home {
                     std::thread::sleep(Duration::from_millis(25))
                 }
                 Err(TryLockError::WouldBlock) => {
-                    return Err(store::Error::Busy("kanzo sync is updating the board; try again in a moment".into()));
+                    return Err(store::Error::Busy("fuda sync is updating the board; try again in a moment".into()));
                 }
                 Err(TryLockError::Error(e)) if unsupported(&e) => {
                     static WARN: std::sync::Once = std::sync::Once::new();
-                    WARN.call_once(|| eprintln!("kanzo: {NO_LOCKS}"));
+                    WARN.call_once(|| eprintln!("fuda: {NO_LOCKS}"));
                     return Ok(None);
                 }
                 Err(TryLockError::Error(e)) => {
