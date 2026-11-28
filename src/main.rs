@@ -10,6 +10,7 @@ mod store;
 mod sync;
 mod update;
 mod web;
+mod webhooks;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

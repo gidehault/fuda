@@ -38,10 +38,11 @@ p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 # Already built for rmcp: the VAPID key's randomness and its base64url.
 getrandom = "0.4.3"
 base64 = "0.23.1"
+# Already built for p256 (and sha2 for rmcp too): sign webhook bodies with HMAC-SHA256.
+hmac = "0.13.0"
+sha2 = "0.11.1"
 
 [dev-dependencies]
-# Already built for rmcp; the CSP test hashes the board's inline script with it.
-sha2 = "0.11.1"
 tempfile = "3.27.0"
 
 # Small and fast: opt-level "s" measured 30% smaller than 3 at the same speed,

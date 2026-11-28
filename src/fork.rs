@@ -69,7 +69,6 @@ pub(super) fn migrate(c: &Connection) -> Result<()> {
 /// What `/api/events` calls `kind`, as the events triggers in `MIGRATIONS` write it.
 pub const EVENT_KINDS: [&str; 5] = ["task.created", "task.moved", "task.updated", "task.deleted", "comment.added"];
 
-#[allow(dead_code)] // `secret` waits for the delivery loop.
 #[derive(Debug, Clone, Serialize)]
 pub struct Webhook {
     pub id: i64,
@@ -86,6 +85,23 @@ pub struct Webhook {
     pub status_to: Option<String>,
     pub enabled: bool,
     pub created_at: String,
+}
+
+/// An event as webhooks read it: what `Event` says, with the plain ids and the nonce.
+#[derive(Debug, Clone)]
+pub struct HookEvent {
+    pub id: i64,
+    /// Tells this event apart from one with the same id in another copy of the board.
+    pub nonce: i64,
+    pub at: String,
+    pub kind: String,
+    pub task_id: i64,
+    pub project_id: i64,
+    /// The project's slug when the event was written.
+    pub project: String,
+    pub status_from: Option<String>,
+    pub status_to: Option<String>,
+    pub author: Option<String>,
 }
 
 /// For `add_webhook`, which needs `url`, and `update_webhook`, which changes what is set.
@@ -263,6 +279,44 @@ impl Store {
             }
             Ok(())
         })
+    }
+
+    /// The events after the id `after`, oldest first, at most `limit`.
+    pub fn hook_events(&self, after: i64, limit: usize) -> Result<Vec<HookEvent>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT id, nonce, at, kind, task_id, project_id, project, status_from, status_to, author
+             FROM events WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![after, limit as i64], |r| {
+            Ok(HookEvent {
+                id: r.get(0)?,
+                nonce: r.get(1)?,
+                at: r.get(2)?,
+                kind: r.get(3)?,
+                task_id: r.get(4)?,
+                project_id: r.get(5)?,
+                project: r.get(6)?,
+                status_from: r.get(7)?,
+                status_to: r.get(8)?,
+                author: r.get(9)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The oldest kept event's id, and the newest one's id and nonce; all 0 when there is none.
+    pub fn event_ends(&self) -> Result<(i64, i64, i64)> {
+        Ok(self.conn.query_row(
+            "SELECT coalesce(min(id), 0), coalesce(max(id), 0),
+                    coalesce((SELECT nonce FROM events ORDER BY id DESC LIMIT 1), 0) FROM events",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)
+    }
+
+    /// The nonce of the event `id`, if it is still kept.
+    pub fn event_nonce(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self.conn.query_row("SELECT nonce FROM events WHERE id = ?1", [id], |r| r.get(0)).optional()?)
     }
 
     /// The one computer that sends this board's webhooks, so two synced copies of the

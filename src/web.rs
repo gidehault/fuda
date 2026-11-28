@@ -78,6 +78,7 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
     let shutdown = CancellationToken::new();
     let push = Arc::new(Push::load(&home));
     tokio::spawn(crate::push::watch(push.clone(), home.clone(), shutdown.clone()));
+    tokio::spawn(crate::webhooks::watch(home.clone(), shutdown.clone()));
     let app = router(home.clone(), guard.clone(), shutdown.clone(), push);
     let serve = |listener, stop: CancellationToken| {
         let app = app.clone().into_make_service_with_connect_info::<SocketAddr>();
