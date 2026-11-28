@@ -54,7 +54,9 @@ pub struct Delivery {
     pub url: String,
     /// `X-Fuda-Event`: the event's kind, or `ping`.
     pub kind: String,
-    /// `X-Fuda-Delivery`: the event's id, the same on every retry, for a receiver to skip one it got.
+    /// `X-Fuda-Delivery`: `<event id>-<event nonce in hex>`, the same on every retry, for a
+    /// receiver to skip one it got. The nonce keeps it apart from the event with the same id on
+    /// a replaced or diverged copy of the board.
     pub id: String,
     pub body: String,
     /// `X-Fuda-Signature`, when the webhook has a secret.
@@ -111,6 +113,10 @@ fn payload(store: &Store, e: &HookEvent) -> store::Result<Value> {
 fn delivery(w: &Webhook, kind: &str, id: String, body: String) -> Delivery {
     let signature = (!w.secret.is_empty()).then(|| sign(&w.secret, body.as_bytes()));
     Delivery { url: w.url.clone(), kind: kind.into(), id, body, signature }
+}
+
+fn delivery_id(e: &HookEvent) -> String {
+    format!("{}-{:x}", e.id, e.nonce as u64)
 }
 
 fn read_cursor(file: &Path) -> Option<Cursor> {
@@ -177,7 +183,7 @@ fn collect(home: &Home, me: &str) -> store::Result<(Vec<Delivery>, bool)> {
             continue;
         }
         let body = payload(&store, e)?.to_string();
-        out.extend(matching.into_iter().map(|w| delivery(w, &e.kind, e.id.to_string(), body.clone())));
+        out.extend(matching.into_iter().map(|w| delivery(w, &e.kind, delivery_id(e), body.clone())));
     }
     if let Some(last) = events.last() {
         write_cursor(&file, Cursor { event: last.id, nonce: last.nonce })?;
@@ -429,6 +435,7 @@ mod tests {
         assert!(!wants(&hook(&[], None, Some("review")), &event("comment.added", 1, Some("review"))), "not arriving");
         assert!(!wants(&hook(&[], None, Some("review")), &event("task.updated", 1, Some("review"))));
         assert!(!wants(&Webhook { enabled: false, ..hook(&[], None, None) }, &moved));
+        assert_eq!(delivery_id(&HookEvent { nonce: -1, ..moved }), "7-ffffffffffffffff");
     }
 
     #[test]
@@ -551,7 +558,8 @@ mod tests {
         assert_eq!((d.kind.as_str(), d.url.as_str()), ("task.moved", "https://example.com/hook"));
         assert_eq!(d.signature.as_deref(), Some(sign("s3cret", d.body.as_bytes()).as_str()));
         let body: Value = serde_json::from_str(&d.body).unwrap();
-        assert_eq!(d.id, body["id"].to_string());
+        let nonce = s.event_nonce(body["id"].as_i64().unwrap()).unwrap().unwrap();
+        assert_eq!(d.id, format!("{}-{:x}", body["id"], nonce as u64));
         assert_eq!(body["kind"], "task.moved");
         assert_eq!((body["status_from"].as_str(), body["status_to"].as_str()), (Some("todo"), Some("doing")));
         assert_eq!(body["project"], "api");
