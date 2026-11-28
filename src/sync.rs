@@ -34,7 +34,7 @@ pub fn set_remote(home: &Home, url: &str, prompt: bool) -> Result<String> {
     let url = url.trim().trim_end_matches('/');
     if url.is_empty() {
         bail!(
-            "Paste the URL of a git repository, like https://github.com/you/kanzo-data or https://gitlab.com/you/kanzo-data"
+            "Paste the URL of a git repository, like https://github.com/you/fuda-data or https://gitlab.com/you/fuda-data"
         );
     }
     // Git would read it as an option, like --upload-pack, which runs a command.
@@ -122,7 +122,7 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
     let Some((remote, _)) = remote(dir)? else {
         bail!(
             "Sync isn't set up yet. Create an empty private repo, on GitHub or GitLab for example, then press the \
-             sync button on the board and paste its URL, or run:\n  kanzo sync --repo <url>"
+             sync button on the board and paste its URL, or run:\n  fuda sync --repo <url>"
         );
     };
     git(&["fetch", "--quiet", "--prune", &remote])?;
@@ -142,10 +142,10 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
         if lock.is_some() { String::new() } else { format!("\n{NO_LOCKS}") }
     };
     if !git_ok(&["diff", "--cached", "--quiet"]) {
-        let message = format!("kanzo sync from {}", crate::home::hostname());
+        let message = format!("fuda sync from {}", crate::home::hostname());
         // A machine where git doesn't know the user yet still syncs.
         let named = git_ok(&["config", "user.email"]);
-        let anonymous = ["-c", "user.name=Kanzo", "-c", "user.email=kanzo@localhost"];
+        let anonymous = ["-c", "user.name=Fuda", "-c", "user.email=fuda@localhost"];
         let mut args: Vec<&str> = if named { vec![] } else { anonymous.to_vec() };
         args.extend(["commit", "--quiet", "--message", &message]);
         git(&args)?;
@@ -173,7 +173,7 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
             }
             _ => bail!(
                 "{remote} has several branches ({}), and none is {branch}, so it's not clear which holds \
-                 the board. Sync with an empty repo, or one used only by Kanzo.",
+                 the board. Sync with an empty repo, or one used only by Fuda.",
                 others.join(", ")
             ),
         }
@@ -211,8 +211,8 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
             return Err(Diverged {
                 message: format!(
                     "{what} Keep one side:\n  \
-                     kanzo sync --keep-remote  use the board in {upstream} here (this machine's is kept in kanzo.db.bak)\n  \
-                     kanzo sync --keep-local   overwrite {upstream} with this machine's board"
+                     fuda sync --keep-remote  use the board in {upstream} here (this machine's is kept in kanzo.db.bak)\n  \
+                     fuda sync --keep-local   overwrite {upstream} with this machine's board"
                 ),
                 first,
             }
@@ -311,7 +311,7 @@ mod tests {
         let bak = Store::open(&b.dir.join("kanzo.db.bak"), None).unwrap();
         assert_eq!(bak.list_projects().unwrap()[0].slug, "local");
         let old = git(&b.dir, false, &["log", "-1", "--format=%s", "HEAD@{1}"]).unwrap();
-        assert!(old.starts_with("kanzo sync from"));
+        assert!(old.starts_with("fuda sync from"));
     }
 
     #[test]
@@ -323,7 +323,7 @@ mod tests {
         drop(db);
         sync(&a, None, false).unwrap();
 
-        let newer = "saved by a newer version of Kanzo";
+        let newer = "saved by a newer version of Fuda";
         assert!(sync(&b, None, false).unwrap_err().to_string().contains(newer));
         let db = rusqlite::Connection::open(b.db_path()).unwrap();
         let version: String =

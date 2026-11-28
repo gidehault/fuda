@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Please report it privately, not in a public issue: use [Report a vulnerability](https://github.com/emanuele-em/kanzo/security/advisories/new) on GitHub. Say what an attacker could do, how to reproduce it, and which version you run (`kanzo --version`).
+Please report it privately, not in a public issue: use [Report a vulnerability](https://github.com/gidehault/fuda/security/advisories/new) on GitHub. Say what an attacker could do, how to reproduce it, and which version you run (`fuda --version`).
 
 Fixes go into the latest release only.
 

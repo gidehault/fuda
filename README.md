@@ -6,14 +6,24 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/emanuele-em/kanzo/actions/workflows/ci.yml"><img src="https://github.com/emanuele-em/kanzo/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://crates.io/crates/kanzo"><img src="https://img.shields.io/crates/v/kanzo" alt="crates.io"></a>
+  <a href="https://github.com/gidehault/fuda/actions/workflows/ci.yml"><img src="https://github.com/gidehault/fuda/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue" alt="AGPL-3.0"></a>
 </p>
 
 <p align="center">
   English | <a href="README.zh.md">简体中文</a> | <a href="README.tr.md">Türkçe</a> | <a href="README.ja.md">日本語</a>
 </p>
+
+> [!IMPORTANT]
+> **Fuda is a modified version of [Kanzo](https://github.com/emanuele-em/kanzo)**, under the same [AGPL-3.0](LICENSE) license. The rest of this README is Kanzo's: where it says `kanzo`, run `fuda`, and where it says port 4242, read 4243.
+>
+> **In practice:** the program is `fuda`, on port 4243, with its data in `~/fuda` (or `FUDA_HOME`). The data file is still `kanzo.db`, so `fuda --home ~/kanzo` opens a Kanzo board, but once the fork adds its own migrations, upstream Kanzo may refuse that folder. Fuda does not update itself: rebuild it from source.
+>
+> ```sh
+> cargo install --git https://github.com/gidehault/fuda
+> ```
+>
+> **Planned additions** (see the [roadmap](docs/fork/ROADMAP.md), none done yet): webhooks on events, full images through MCP and in comments, file attachments, custom columns.
 
 Kanzo is a kanban board in your browser and an MCP server in one 4.7 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
 
@@ -30,28 +40,13 @@ You never edit a file. Everything is done in one of three places:
 
 ## Install
 
-> [!TIP]
-> **Just ask your agent:** *"install Kanzo from github.com/emanuele-em/kanzo."*
+Fuda has no releases or installers yet. Install it with Cargo:
 
 ```sh
-curl -LsSf https://github.com/emanuele-em/kanzo/releases/latest/download/kanzo-installer.sh | sh
+cargo install --git https://github.com/gidehault/fuda
 ```
 
-For macOS and Linux, including every Raspberry Pi. On Windows, in PowerShell:
-
-```powershell
-powershell -ExecutionPolicy Bypass -c "irm https://github.com/emanuele-em/kanzo/releases/latest/download/kanzo-installer.ps1 | iex"
-```
-
-Both add Kanzo to your `PATH`, for terminals you open from then on. To use it in the one you installed from, run `source $HOME/.cargo/env` (`env.fish` in fish), or open a new one.
-
-Or download the Windows zip from the [latest release](https://github.com/emanuele-em/kanzo/releases/latest) and put `kanzo.exe` in a folder named `bin` on your `PATH`, like `%USERPROFILE%\.cargo\bin`: the board updates itself only there.
-
-Every release is signed by GitHub: check a download with `gh attestation verify <file> --repo emanuele-em/kanzo`. Or with Cargo:
-
-```sh
-cargo install kanzo
-```
+To update it, run the same command again. The installers, signed downloads and `cargo install kanzo` in [Kanzo's README](https://github.com/emanuele-em/kanzo#install) install upstream Kanzo, not Fuda.
 
 ## Start
 
@@ -89,7 +84,7 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 - **Task panel:** drag its left edge to resize it, or expand it to the whole window. Double-click the edge to reset it.
 - **Sidebar:** the panel button beside search folds it to its icons. Drag a project to reorder the list, for everyone on a shared board.
 - **App:** in Chrome or Edge, **Install app** at the bottom of the sidebar makes the board an app of its own. `⌘1`–`⌘8` pick a project, `⌘9` the last one, `⌘0` all of them. On macOS, `kanzo` then opens it instead of a tab, on the default port.
-- **Updates:** when a new version is out, the sidebar offers it. One click installs it.
+- **Updates:** Fuda does not update itself; rebuild it from source (see [Install](#install)).
 
 ## Connect your agents
 
@@ -283,7 +278,7 @@ From then on, choose Sync, or run `kanzo sync`, when you switch machines. It com
 | `kanzo join <ip>` | Uses the board another computer shares, from this one's board and agents; `kanzo leave` goes back |
 | `kanzo sync` | Commits the board and pulls or pushes it; `--repo <url>` sets the repo, `--keep-local` or `--keep-remote` when both sides changed |
 | `kanzo export` | Prints the board as Markdown; `-f json` for JSON, `-p <project>` for one project, `-o <file>` to save it |
-| `kanzo update` | Installs the latest release and restarts the board's service; the board offers new versions too |
+| `kanzo update` | In Fuda, only says to rebuild from source: auto-update is disabled |
 | `kanzo init` | Creates the data folder; the first run does this too |
 | `kanzo --version` | Prints the version |
 
@@ -331,4 +326,4 @@ Measured on an Apple M4.
 
 [AGPL-3.0](LICENSE): use it, change it and share it; if you offer a changed version over a network, share its source too. To help, see [CONTRIBUTING](.github/CONTRIBUTING.md).
 
-<sub>mcp-name: io.github.emanuele-em/kanzo</sub>
+<sub>mcp-name: io.github.gidehault/fuda</sub>

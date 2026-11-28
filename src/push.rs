@@ -26,8 +26,8 @@ use crate::store::{self, Error};
 /// the key is this one's.
 pub const FILE: &str = "push.json";
 
-/// Who the push services can contact about these requests: Kanzo, not the person using it.
-const SUBJECT: &str = "https://github.com/emanuele-em/kanzo";
+/// Who the push services can contact about these requests: Fuda, not the person using it.
+const SUBJECT: &str = "https://github.com/gidehault/fuda";
 
 /// How often the board checks for new escalations on its own board while a browser wants them.
 /// Each check reads kanzo.db's 4-byte change counter; only a change opens the board.
@@ -237,7 +237,7 @@ impl Push {
     fn warn(&self, endpoint: &str, why: &str) {
         let service = origin(endpoint).unwrap_or_default();
         if lock(&self.warned).insert(format!("{service} {why}")) {
-            eprintln!("kanzo: cannot notify a browser through {service}: {why}");
+            eprintln!("fuda: cannot notify a browser through {service}: {why}");
         }
     }
 }
@@ -284,7 +284,7 @@ fn curl_args(endpoint: &str, auth: &str) -> Vec<String> {
         "-H",
         "Urgency: high",
         "-H",
-        "Topic: kanzo",
+        "Topic: fuda",
         "-H",
         "Content-Type:",
         "-H",
@@ -480,8 +480,7 @@ mod tests {
         let has = |pair: [&str; 2]| args.windows(2).any(|w| w[0] == pair[0] && w[1] == pair[1]);
         assert!(args.contains(&"-g".to_string()), "{args:?}");
         assert!(has(["--proto", "=https"]) && has(["--data-binary", ""]));
-        for header in ["TTL: 86400", "Urgency: high", "Topic: kanzo", "Content-Type:", "Authorization: vapid t=x, k=y"]
-        {
+        for header in ["TTL: 86400", "Urgency: high", "Topic: fuda", "Content-Type:", "Authorization: vapid t=x, k=y"] {
             assert!(has(["-H", header]), "{header}");
         }
         assert_eq!(args.last().unwrap(), "https://push.example/[1-1000]");

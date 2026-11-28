@@ -46,9 +46,9 @@ macro_rules! instructions {
 }
 
 const INSTRUCTIONS: &str =
-    instructions!("this", "Without `project`, Kanzo uses the project linked to this folder's git repo.");
+    instructions!("this", "Without `project`, Fuda uses the project linked to this folder's git repo.");
 const HTTP_INSTRUCTIONS: &str =
-    instructions!("their", "Over HTTP Kanzo can't see your folder, so pass `project` (see list_projects).");
+    instructions!("their", "Over HTTP Fuda can't see your folder, so pass `project` (see list_projects).");
 
 const NO_PROJECTS: &str = "There are no projects yet. Create one with create_project.";
 
@@ -121,7 +121,7 @@ impl Ctx {
         let msg = match (self.cwd.as_ref().map(|c| c.display()), self.repos.first(), known.is_empty()) {
             (_, None, true) => NO_PROJECTS.to_string(),
             (None, ..) => {
-                format!("Pass `project` (one of: {known}); over HTTP Kanzo cannot see which folder you work in.")
+                format!("Pass `project` (one of: {known}); over HTTP Fuda cannot see which folder you work in.")
             }
             (Some(cwd), Some(repo), false) => format!(
                 "No project is linked to {repo} (the git remote of {cwd}). Pass `project` (one of: {known}), \
@@ -667,7 +667,7 @@ impl ServerHandler for Kanzo {
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_tool_list_changed().build())
-            .with_server_info(Implementation::new("kanzo", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("fuda", env!("CARGO_PKG_VERSION")))
             .with_instructions(if self.ctx.cwd.is_some() { INSTRUCTIONS } else { HTTP_INSTRUCTIONS })
     }
 }

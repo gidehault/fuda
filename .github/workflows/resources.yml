@@ -4,8 +4,9 @@
 # so it gets no secrets and can't write to the repo.
 name: Resources
 
+# Fork: disabled until the fork publishes releases (needs a main branch building `fuda`)
 on:
-  pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -32,6 +32,11 @@ Pour chaque phase : **décisions ouvertes** (à poser à l'utilisateur avant de 
 **Acceptation** : `cargo test` passe, `kanzo update` ne peut plus installer une release amont,
 le README dit que c'est un fork.
 
+**Fait** (branche `fork/setup`, PR #1) : nom « Fuda », binaire `fuda`, port 4243, dossier
+`~/fuda` (`FUDA_HOME`), fichier de données toujours `kanzo.db`. Auto-update désactivé
+(`fuda update` renvoie vers une recompilation). CI conservée ; workflows de publication
+passés en `workflow_dispatch`. Encart fork dans le README, section `## Fork` du CHANGELOG.
+
 ---
 
 ## Phase 1 : webhooks sur événements
@@ -239,6 +244,14 @@ inspiration, sur une base plus ancienne (0.1.3).
 - Les instructions MCP et `next_task` respectent les rôles (tests dans `mcp.rs`).
 
 ---
+
+## Risque transverse : numérotation des migrations
+
+Les migrations du fork (phases 1 à 4) s'ajoutent à la fin de `MIGRATIONS`. Si l'amont
+ajoute les siennes, un rebase les fera tomber au même rang : une base déjà migrée par le
+fork sauterait alors des migrations amont, ou l'inverse. Au rebase, garder les migrations
+amont d'abord et réajouter celles du fork après. Envisager une piste de migrations propre
+au fork (table ou clé `meta` séparée) : **décision à prendre en phase 1**.
 
 ## Hors périmètre (pour l'instant)
 

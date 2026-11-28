@@ -1,3 +1,17 @@
+## Fork
+
+Fuda is a modified version of [Kanzo](https://github.com/emanuele-em/kanzo), under the same AGPL-3.0 license.
+
+### Changes
+
+- Renamed to Fuda: the program is `fuda`, the board runs on port 4243, its data lives in `~/fuda` (or `FUDA_HOME`), and the background service is named after Fuda. ([#1](https://github.com/gidehault/fuda/pull/2))
+- Turned off auto-update: `fuda update` and the board no longer install Kanzo releases, and say to rebuild from source instead. ([#1](https://github.com/gidehault/fuda/pull/2))
+- Turned off the release, crates.io and resources workflows until the fork publishes releases; CI still checks every pull request. ([#1](https://github.com/gidehault/fuda/pull/2))
+
+### Compatibility
+
+- A data folder from upstream Kanzo opens in Fuda unchanged (the file is still `kanzo.db`); the reverse is not guaranteed once the fork adds its own migrations. ([#1](https://github.com/gidehault/fuda/pull/2))
+
 ## 0.4.2
 
 ### Bug fixes

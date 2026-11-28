@@ -20,7 +20,7 @@ use crate::update::{self, Exe};
 
 /// The agent's `initialize` request and `initialized` notification, one line each, then
 /// what it sent that the old program hadn't handled yet.
-const HANDOVER: &str = "KANZO_MCP_HANDOVER";
+const HANDOVER: &str = "FUDA_MCP_HANDOVER";
 
 /// The ids of the requests the agent is still waiting on: the program is replaced only when there are
 /// none. Only `read_requests` adds to it, so it can't fill again between its check and the handover.
@@ -125,7 +125,7 @@ async fn read_requests(
                 let (unread, _) = agent.get_ref().get_ref();
                 handover.extend_from_slice(&unread.get_ref()[unread.position() as usize..]);
                 let e = update::exec(new, Some((HANDOVER, OsStr::from_bytes(&handover))));
-                eprintln!("kanzo: updated, but cannot restart: {e}");
+                eprintln!("fuda: updated, but cannot restart: {e}");
                 exe = None;
             }
         }

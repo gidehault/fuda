@@ -443,7 +443,7 @@ impl Store {
                     return Ok(());
                 }
                 return Err(Error::Invalid(
-                    "this board was saved by a newer version of Kanzo; update this one with `kanzo update`".into(),
+                    "this board was saved by a newer version of Fuda (or by Kanzo); rebuild Fuda from source".into(),
                 ));
             }
             for sql in &MIGRATIONS[version..] {
@@ -1445,7 +1445,7 @@ pub fn valid_image_file(file: &str) -> bool {
 }
 
 fn check_image(file: &str) -> Result<()> {
-    if valid_image_file(file) { Ok(()) } else { Err(Error::Invalid(format!("{file:?} is not an image Kanzo saved"))) }
+    if valid_image_file(file) { Ok(()) } else { Err(Error::Invalid(format!("{file:?} is not an image Fuda saved"))) }
 }
 
 fn valid_slug(s: &str) -> bool {
@@ -2390,7 +2390,7 @@ mod tests {
             s.conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0)).unwrap();
         assert_eq!(v, newer.to_string());
         set(newer, newer);
-        assert!(s.migrate().unwrap_err().to_string().contains("kanzo update"));
+        assert!(s.migrate().unwrap_err().to_string().contains("rebuild Fuda from source"));
     }
 
     #[test]

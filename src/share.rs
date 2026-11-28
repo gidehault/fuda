@@ -74,7 +74,7 @@ pub async fn change(home: &Home, change: Change) -> Result<Net, String> {
     let now = Net::load(home);
     let next = match (change, &now) {
         (Change::On, Net::Joined(host)) => {
-            return Err(format!("This computer uses the board at {host}: run kanzo leave first."));
+            return Err(format!("This computer uses the board at {host}: run fuda leave first."));
         }
         (Change::On, _) => Net::Sharing,
         (Change::Off, _) if !home.config.listen.is_loopback() => {
@@ -85,7 +85,7 @@ pub async fn change(home: &Home, change: Change) -> Result<Net, String> {
         }
         (Change::Off, Net::Sharing) | (Change::Leave, Net::Joined(_)) => Net::Private,
         (Change::Off | Change::Leave, _) => now.clone(),
-        (Change::Join(_), Net::Sharing) => return Err("This board is shared: run kanzo share off first.".into()),
+        (Change::Join(_), Net::Sharing) => return Err("This board is shared: run fuda share off first.".into()),
         (Change::Join(host), _) => {
             let host = address(&host)?;
             if !is_kanzo(&host).await {
@@ -105,7 +105,7 @@ pub async fn change(home: &Home, change: Change) -> Result<Net, String> {
 fn address(host: &str) -> Result<String, String> {
     let host = host.trim().trim_start_matches("http://").trim_end_matches('/');
     if host.is_empty() || !host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c)) {
-        return Err(format!("{host:?} isn't an address: pass the one `kanzo share on` printed, like 192.168.0.12."));
+        return Err(format!("{host:?} isn't an address: pass the one `fuda share on` printed, like 192.168.0.12."));
     }
     let full = match host.parse::<IpAddr>() {
         Ok(ip) => SocketAddr::new(ip, DEFAULT_PORT).to_string(),
@@ -158,10 +158,10 @@ impl Status {
                 let mut out = String::from("Shared on your network. On another computer, run");
                 out += if self.addresses.len() > 1 { " the line for its network:" } else { ":" };
                 if self.addresses.is_empty() {
-                    out += "\n  kanzo join <this computer's IP address>";
+                    out += "\n  fuda join <this computer's IP address>";
                 }
                 for address in &self.addresses {
-                    let _ = write!(out, "\n  kanzo join {address}");
+                    let _ = write!(out, "\n  fuda join {address}");
                 }
                 if !self.guests.is_empty() {
                     let guests: Vec<String> = self
@@ -280,7 +280,7 @@ pub async fn is_kanzo(host: &str) -> bool {
         let mut reply = send(host, "GET", "/api/ping", &[], b"").await.ok()?;
         let mut body = String::new();
         reply.body.read_to_string(&mut body).await.ok()?;
-        Some(reply.status == 200 && body == "kanzo")
+        Some(reply.status == 200 && body == "fuda")
     };
     tokio::time::timeout(Duration::from_secs(2), probe).await.ok().flatten().unwrap_or(false)
 }
@@ -313,7 +313,7 @@ fn computer() -> &'static str {
 }
 
 fn unreachable(host: &str) -> String {
-    format!("The shared board at {host} isn't reachable; run kanzo leave to use this computer's board.")
+    format!("The shared board at {host} isn't reachable; run fuda leave to use this computer's board.")
 }
 
 pub async fn forward(host: &str, req: Request) -> Response {
@@ -485,10 +485,10 @@ mod tests {
 
     #[test]
     fn addresses() {
-        assert_eq!(address("192.168.0.12").unwrap(), "192.168.0.12:4242");
+        assert_eq!(address("192.168.0.12").unwrap(), "192.168.0.12:4243");
         assert_eq!(address(" http://192.168.0.12:4300/ ").unwrap(), "192.168.0.12:4300");
-        assert_eq!(address("mac-mini.local").unwrap(), "mac-mini.local:4242");
-        assert_eq!(address("fe80::1").unwrap(), "[fe80::1]:4242");
+        assert_eq!(address("mac-mini.local").unwrap(), "mac-mini.local:4243");
+        assert_eq!(address("fe80::1").unwrap(), "[fe80::1]:4243");
         for bad in ["", "127.0.0.1", "localhost", "localhost:4300", "0.0.0.0", "a b", "evil.com/x", "u@host"] {
             assert!(address(bad).is_err(), "{bad}");
         }
@@ -508,9 +508,9 @@ mod tests {
         assert_eq!(apply(Change::Off).unwrap(), Net::Private);
         assert!(!tmp.path().join(FILE).exists());
 
-        std::fs::write(tmp.path().join(FILE), "join 192.168.0.12:4242\n").unwrap();
-        assert!(apply(Change::On).unwrap_err().contains("kanzo leave"));
-        assert_eq!(apply(Change::Off).unwrap(), Net::Joined("192.168.0.12:4242".into()));
+        std::fs::write(tmp.path().join(FILE), "join 192.168.0.12:4243\n").unwrap();
+        assert!(apply(Change::On).unwrap_err().contains("fuda leave"));
+        assert_eq!(apply(Change::Off).unwrap(), Net::Joined("192.168.0.12:4243".into()));
         assert_eq!(apply(Change::Leave).unwrap(), Net::Private);
 
         std::fs::write(tmp.path().join("config.toml"), "listen = \"0.0.0.0\"\n").unwrap();

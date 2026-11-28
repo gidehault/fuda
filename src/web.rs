@@ -30,7 +30,7 @@ const ZH_CN_JS: &str = include_str!("zh-cn.js");
 const LOGO: &[u8] = include_bytes!("logo.png");
 const ICON: &[u8] = include_bytes!("icon.png");
 const CHANGELOG: &str = include_str!("../CHANGELOG.md");
-const MANIFEST: &str = r##"{"id":"/","name":"Kanzo","start_url":"/","display":"standalone","background_color":"#ffffff","icons":[{"src":"/icon.png","sizes":"192x192 512x512","type":"image/png"}]}"##;
+const MANIFEST: &str = r##"{"id":"/","name":"Fuda","start_url":"/","display":"standalone","background_color":"#ffffff","icons":[{"src":"/icon.png","sizes":"192x192 512x512","type":"image/png"}]}"##;
 
 /// Scripts only from this server, so even a bug in the Markdown renderer cannot run injected script.
 /// The one inline script, which sets the theme before the first paint, runs by its hash.
@@ -45,7 +45,7 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
         Ok(l) => l,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             if share::is_kanzo(&format!("127.0.0.1:{port}")).await {
-                println!("Kanzo is already running at {url}");
+                println!("Fuda is already running at {url}");
                 if open {
                     open_board(&url, port);
                 }
@@ -57,7 +57,7 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
     };
     #[cfg(windows)]
     exit_with_console();
-    println!("Kanzo board at {url}, data in {}", home.dir.display());
+    println!("Fuda board at {url}, data in {}", home.dir.display());
     match guard.net() {
         Net::Private => {}
         Net::Joined(host) => println!("It also shows the board at {host}."),
@@ -113,7 +113,7 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
         listener = match listen_again(guard.address(), port).await {
             Ok(l) => l,
             Err(e) => {
-                eprintln!("kanzo: cannot listen on {}: {e}", guard.address());
+                eprintln!("fuda: cannot listen on {}: {e}", guard.address());
                 listen_again(home.config.listen, port).await?
             }
         };
@@ -124,7 +124,7 @@ pub async fn serve(home: Home, open: bool) -> Result<()> {
     Ok(())
 }
 
-/// However Kanzo was updated, from Settings, `kanzo update` or a package manager, the board
+/// However Fuda's program was replaced, as by `cargo install` or a package manager, the board
 /// restarts on the new program, keeping its port and data folder. Open pages then reload.
 #[cfg(unix)]
 async fn restart_when_replaced() {
@@ -140,8 +140,8 @@ async fn restart_when_replaced() {
         else {
             continue;
         };
-        println!("Kanzo was updated; restarting the board.");
-        eprintln!("kanzo: updated, but cannot restart: {}", update::restart(&new));
+        println!("Fuda was updated; restarting the board.");
+        eprintln!("fuda: updated, but cannot restart: {}", update::restart(&new));
         return;
     }
 }
@@ -229,7 +229,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
             "/manifest.webmanifest",
             get(|| async { ([(header::CONTENT_TYPE, "application/manifest+json")], MANIFEST) }),
         )
-        .route("/api/ping", get(|| async { "kanzo" }))
+        .route("/api/ping", get(|| async { "fuda" }))
         .route("/api/update", get(update_status).post(update_now))
         .route(
             "/api/network",
@@ -452,7 +452,7 @@ async fn protect(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> R
     let mut res = if ok {
         next.run(req).await
     } else {
-        (StatusCode::FORBIDDEN, "kanzo does not answer requests from other sites").into_response()
+        (StatusCode::FORBIDDEN, "fuda does not answer requests from other sites").into_response()
     };
     let headers = res.headers_mut();
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
@@ -1058,7 +1058,7 @@ async fn update_now(State(home): Shared) -> Reply {
             tokio::time::sleep(Duration::from_millis(300)).await;
             // Blocking: on Windows it waits for the service to stop this process.
             if let Ok(e) = tokio::task::spawn_blocking(move || update::restart(&exe)).await {
-                eprintln!("kanzo: updated, but cannot restart: {e}");
+                eprintln!("fuda: updated, but cannot restart: {e}");
             }
         });
     }
@@ -1090,7 +1090,7 @@ fn open_board(url: &str, port: u16) {
     let app = cfg!(target_os = "macos")
         && port == crate::home::DEFAULT_PORT
         && std::process::Command::new("open")
-            .args(["-a", "Kanzo"])
+            .args(["-a", "Fuda"])
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok_and(|s| s.success());
@@ -1125,8 +1125,9 @@ mod tests {
     #[test]
     fn changelog_is_for_this_version() {
         let heading = format!("## {}", update::CURRENT);
+        // The fork's own notes come first, under `## Fork`, then the upstream release notes.
         assert!(
-            CHANGELOG.lines().next() == Some(heading.as_str()),
+            CHANGELOG.lines().find(|l| l.starts_with("## ") && *l != "## Fork") == Some(heading.as_str()),
             "CHANGELOG.md should start with the notes for this release"
         );
     }
@@ -1135,7 +1136,9 @@ mod tests {
     fn changelog_links_each_change() {
         for line in CHANGELOG.lines().filter(|l| l.starts_with("- ")) {
             assert!(
-                line.ends_with(')') && line.contains("](https://github.com/emanuele-em/kanzo/"),
+                line.ends_with(')')
+                    && (line.contains("](https://github.com/emanuele-em/kanzo/")
+                        || line.contains("](https://github.com/gidehault/fuda/")),
                 "should end with a link to its pull request or commit, after any `thanks @name`: {line}"
             );
         }
@@ -1676,16 +1679,15 @@ mod tests {
     }
 
     #[test]
-    fn a_joined_board_sees_the_update_the_shared_one_can_take() {
+    fn a_joined_board_is_offered_no_update() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            update::pretend_latest("999.0.0");
             let (_host_dir, _guest_dir, _, guest) = joined_boards().await;
             let (status, body) = get(guest, "/remote/api/update").await;
             assert_eq!(status, 200, "{body}");
             let value: serde_json::Value = serde_json::from_str(&body).unwrap();
             assert_eq!(value["current"], update::CURRENT, "{body}");
-            assert_eq!(value["available"], "999.0.0", "{body}");
+            assert!(value["latest"].is_null() && value["available"].is_null(), "{body}");
         });
     }
 
@@ -1780,34 +1782,34 @@ mod tests {
 
     #[test]
     fn hosts() {
-        let local = Guard::new(4242, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new());
-        for ok in ["localhost", "localhost:4242", "127.0.0.1:4242", "[::1]:4242", "LOCALHOST:4242"] {
+        let local = Guard::new(4243, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new());
+        for ok in ["localhost", "localhost:4243", "127.0.0.1:4243", "[::1]:4243", "LOCALHOST:4243"] {
             assert!(local.allows(ok), "{ok}");
         }
-        for bad in ["evil.com", "evil.com:4242", "localhost:80", "192.168.1.5:4242", "", "pi.local:4242"] {
+        for bad in ["evil.com", "evil.com:4243", "localhost:80", "192.168.1.5:4243", "", "pi.local:4243"] {
             assert!(!local.allows(bad), "{bad}");
         }
 
-        let lan = Guard::new(4242, Ipv4Addr::LOCALHOST.into(), Net::Sharing, Vec::new());
+        let lan = Guard::new(4243, Ipv4Addr::LOCALHOST.into(), Net::Sharing, Vec::new());
         lan.names.set(vec!["pi".into(), "pi.local".into()]).unwrap();
-        for ok in ["localhost:4242", "192.168.1.5:4242", "[fe80::1]:4242", "pi.local:4242", "pi:4242", "PI.LOCAL."] {
+        for ok in ["localhost:4243", "192.168.1.5:4243", "[fe80::1]:4243", "pi.local:4243", "pi:4243", "PI.LOCAL."] {
             assert!(lan.allows(ok), "{ok}");
         }
-        for bad in ["evil.com:4242", "pi.evil.com:4242", "192.168.1.5:80"] {
+        for bad in ["evil.com:4243", "pi.evil.com:4243", "192.168.1.5:80"] {
             assert!(!lan.allows(bad), "{bad}");
         }
 
         lan.set(Net::Private);
-        assert!(!lan.allows("192.168.1.5:4242"));
+        assert!(!lan.allows("192.168.1.5:4243"));
         assert_eq!(lan.address(), IpAddr::from(Ipv4Addr::LOCALHOST));
 
-        let proxied = Guard::new(4242, Ipv4Addr::LOCALHOST.into(), Net::Private, vec!["Board.example.ts.net.".into()]);
-        for ok in ["board.example.ts.net", "BOARD.example.ts.net.", "board.example.ts.net:443", "localhost:4242"] {
+        let proxied = Guard::new(4243, Ipv4Addr::LOCALHOST.into(), Net::Private, vec!["Board.example.ts.net.".into()]);
+        for ok in ["board.example.ts.net", "BOARD.example.ts.net.", "board.example.ts.net:443", "localhost:4243"] {
             assert!(proxied.allows(ok), "{ok}");
         }
-        for bad in ["example.ts.net", "board.example.ts.net.evil.com", "evil.board.example.ts.net", "", ":4242"] {
+        for bad in ["example.ts.net", "board.example.ts.net.evil.com", "evil.board.example.ts.net", "", ":4243"] {
             assert!(!proxied.allows(bad), "{bad}");
         }
-        assert!(proxied.listed("board.example.ts.net:443") && !proxied.listed("localhost:4242"));
+        assert!(proxied.listed("board.example.ts.net:443") && !proxied.listed("localhost:4243"));
     }
 }

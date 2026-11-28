@@ -34,7 +34,7 @@ github-attestations-phase = "host"
 # Test the packaged x64 Linux binary before the release is hosted.
 global-artifacts-jobs = ["./release-smoke-linux-x64"]
 github-custom-job-permissions = { release-smoke-linux-x64 = { contents = "read" } }
-# Also publish each release to crates.io, for `cargo install kanzo`
+# Also publish each release to crates.io, for `cargo install fuda`
 publish-jobs = ["./publish-crates"]
 
 # Build on the newest runners: Ubuntu 26.04 LTS, macOS 26 and Windows Server 2025. dist's defaults,

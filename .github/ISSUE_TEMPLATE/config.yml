@@ -1,8 +1,8 @@
 blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/emanuele-em/kanzo/security/advisories/new
+    url: https://github.com/gidehault/fuda/security/advisories/new
     about: Please report it privately, not in a public issue.
   - name: README
-    url: https://github.com/emanuele-em/kanzo#readme
+    url: https://github.com/gidehault/fuda#readme
     about: Install, use, agents, settings, sync and export.

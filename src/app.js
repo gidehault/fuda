@@ -726,7 +726,7 @@ function renderColumns() {
     state.layout = "";
     columns.style.display = "flex";
     columns.replaceChildren(el("div", { class: "empty" },
-      el("h1", {}, tr("Welcome to Kanzo")),
+      el("h1", {}, tr("Welcome to Fuda")),
       el("p", {}, tr("Create your first project in the sidebar. Link it to a git repo and agents working in that repo will find it on their own.")),
       el("button", { class: "btn primary", onclick: showNewProject }, tr("New project"))));
     return;
@@ -2287,7 +2287,7 @@ function openSettings(section = "board") {
   $("#sync-url").value = syncRemote || "";
   $("#sync-create").hidden = !!syncRemote;
   $("#sync-error").hidden = true;
-  $("#settings-version").textContent = state.board ? `Kanzo ${state.board.version}` : "";
+  $("#settings-version").textContent = state.board ? `Fuda ${state.board.version}` : "";
   showSection(section);
   $("#settings-dialog").hidden = false;
   if (section === "sync") $("#sync-url").focus();
@@ -2387,25 +2387,13 @@ function showUpdate({ current, available }, board = "local") {
   button.title = board === "shared" ? tr("The shared board has {0}", current) : tr("You have {0}", current);
   const question = board === "shared"
     ? tr("Update the shared board from {0} to {1}? It restarts, which takes a few seconds.", current, available)
-    : tr("Update Kanzo from {0} to {1}? The board restarts, which takes a few seconds.", current, available);
+    : tr("Update Fuda from {0} to {1}? The board restarts, which takes a few seconds.", current, available);
   button.onclick = async () => { if (await ask(question)) installUpdate(available, board); };
 }
 
-async function checkForUpdates() {
-  toast(tr("Checking for updates…"));
-  try {
-    const status = await api("GET", "/update?now=1", null, "local");
-    showUpdate(status);
-    if (status.available) {
-      if (await ask(tr("Kanzo {0} is out (you have {1}). Download and install it now? The board restarts.", status.available, status.current))) {
-        installUpdate(status.available);
-      }
-    } else if (status.latest) {
-      toast(tr("Kanzo is up to date ({0})", status.current));
-    } else {
-      toast(tr("Can't reach GitHub to check for updates"));
-    }
-  } catch (err) { toast(err.message); }
+// Fuda publishes no releases, so there is nothing to check: it is updated from its source.
+function checkForUpdates() {
+  toast(tr("Fuda is a fork of Kanzo without releases: update it from its source repository"));
 }
 
 async function installUpdate(available, board = "local") {
@@ -2424,9 +2412,9 @@ async function installUpdate(available, board = "local") {
     return;
   }
   if (!res.restarting) {
-    label.textContent = tr("Restart Kanzo to finish");
-    toast(board === "shared" ? tr("Kanzo {0} is installed on the shared board. Restart Kanzo there to use it.", available)
-      : tr("Kanzo {0} is installed. Restart Kanzo to use it.", available));
+    label.textContent = tr("Restart Fuda to finish");
+    toast(board === "shared" ? tr("Fuda {0} is installed on the shared board. Restart Fuda there to use it.", available)
+      : tr("Fuda {0} is installed. Restart Fuda to use it.", available));
     return;
   }
   // The old program answered, then gives way to the new one: wait for it, then reload.
