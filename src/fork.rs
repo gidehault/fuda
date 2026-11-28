@@ -313,9 +313,16 @@ impl Store {
         )?)
     }
 
-    /// The id of the newest kept event from before `at`, 0 when there is none.
+    /// The id of the newest kept event from before `at`, 0 when there is none. Never looks
+    /// back more than a minute: a sender that lost its cursor, as after a reinstall, must not
+    /// send a whole history again.
     pub fn last_event_before(&self, at: &str) -> Result<i64> {
-        Ok(self.conn.query_row("SELECT coalesce(max(id), 0) FROM events WHERE at < ?1", [at], |r| r.get(0))?)
+        Ok(self.conn.query_row(
+            "SELECT coalesce(max(id), 0) FROM events
+             WHERE at < max(?1, strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-60 seconds'))",
+            [at],
+            |r| r.get(0),
+        )?)
     }
 
     /// The nonce of the event `id`, if it is still kept.
@@ -545,5 +552,19 @@ mod tests {
         assert!(s.changes().unwrap() > changes);
         assert_eq!(s.webhooks_sender().unwrap().as_deref(), Some("linux"));
         assert!(matches!(s.set_webhooks_sender("  "), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn a_lost_cursor_looks_back_a_minute_at_most() {
+        let (_dir, s) = store();
+        s.conn
+            .execute_batch(
+                "INSERT INTO events (at, kind, task_id, project_id) VALUES ('2020-01-01T00:00:00Z', 'task.created', 1, 1);
+                 INSERT INTO events (kind, task_id, project_id) VALUES ('task.created', 2, 1);",
+            )
+            .unwrap();
+        // A webhook from 2019 doesn't replay 2020: only the last minute is sent again.
+        assert_eq!(s.last_event_before("2019-01-01T00:00:00Z").unwrap(), 1);
+        assert_eq!(s.last_event_before("9999-01-01T00:00:00Z").unwrap(), 2);
     }
 }
