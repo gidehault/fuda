@@ -313,6 +313,11 @@ impl Store {
         )?)
     }
 
+    /// The id of the newest kept event from before `at`, 0 when there is none.
+    pub fn last_event_before(&self, at: &str) -> Result<i64> {
+        Ok(self.conn.query_row("SELECT coalesce(max(id), 0) FROM events WHERE at < ?1", [at], |r| r.get(0))?)
+    }
+
     /// The nonce of the event `id`, if it is still kept.
     pub fn event_nonce(&self, id: i64) -> Result<Option<i64>> {
         Ok(self.conn.query_row("SELECT nonce FROM events WHERE id = ?1", [id], |r| r.get(0)).optional()?)

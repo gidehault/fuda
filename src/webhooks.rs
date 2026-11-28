@@ -5,9 +5,10 @@
 //! `webhooks_sender` names, so two synced copies don't send each event twice. A computer that
 //! joined a shared board sends nothing; the host does.
 //!
-//! Where this computer got to is `webhooks.json`, which stays here like `push.json`. It starts at
-//! the newest event and never replays older ones: on a first run, or after the board was
-//! replaced. While this computer doesn't send, its place keeps up with the newest event, so it
+//! Where this computer got to is `webhooks.json`, which stays here like `push.json`. Without one,
+//! as for the first webhook, it starts from the events since the earliest webhook was added, so
+//! a change made just after isn't missed. After the board was replaced, it starts at the newest
+//! event and never replays older ones. While this computer doesn't send, its place keeps up with the newest event, so it
 //! never resends what another computer sent. Each event is read once and handed to a small in-memory
 //! queue, which tries each delivery again after 1, 10 and 60 seconds; a retry still waiting when
 //! the board stops is lost.
@@ -173,6 +174,15 @@ fn collect(home: &Home, me: &str) -> store::Result<(Vec<Delivery>, bool)> {
         return Ok((Vec::new(), false));
     }
     let after = match saved {
+        // From when the earliest webhook was added; `at` and `created_at` read the same way.
+        None => {
+            let since = hooks.iter().map(|w| w.created_at.as_str()).min().unwrap_or_default();
+            let after = store.last_event_before(since)?;
+            if let Some(nonce) = store.event_nonce(after)? {
+                write_cursor(&file, Cursor { event: after, nonce })?;
+            }
+            Some(after)
+        }
         Some(c) if c.event <= newest.event => match store.event_nonce(c.event)? {
             Some(nonce) if nonce == c.nonce => Some(c.event),
             // Dropped, as only the last `events_kept` are kept: send what is left.
@@ -601,6 +611,7 @@ mod tests {
         let s = home.store().unwrap();
         let p = s.create_project("api", "", None).unwrap();
         let task = s.create_task(p.id, "Ship it", "").unwrap();
+        s.conn_for_tests().execute("UPDATE events SET at = '2000-01-01T00:00:00Z'", []).unwrap();
         add_hook(&home, WebhookPatch { secret: Some("s3cret".into()), ..Default::default() });
         let fake = Fake::default();
         let mut first = sender(&home, &fake);
@@ -637,6 +648,28 @@ mod tests {
         let body: Value = serde_json::from_str(&sent[0].body).unwrap();
         assert_eq!((body["kind"].as_str(), &body["task"]), (Some("task.deleted"), &json!({ "id": task.id })));
         assert_eq!(body["status_from"], "doing");
+    }
+
+    #[test]
+    fn the_first_webhook_gets_what_changed_since_it_was_added() {
+        let (_tmp, home) = board();
+        let rt = runtime();
+        let s = home.store().unwrap();
+        let p = s.create_project("api", "", None).unwrap();
+        s.create_task(p.id, "Before", "").unwrap();
+        s.conn_for_tests().execute("UPDATE events SET at = '2000-01-01T00:00:00Z'", []).unwrap();
+        add_hook(&home, WebhookPatch::default());
+        // Before the first check.
+        s.create_task(p.id, "After", "").unwrap();
+        let fake = Fake::default();
+        let mut sender = sender(&home, &fake);
+        settle(&rt, &mut sender);
+        let sent = fake.take();
+        assert_eq!(sent.len(), 1);
+        let body: Value = serde_json::from_str(&sent[0].body).unwrap();
+        assert_eq!(body["task"]["title"], "After");
+        settle(&rt, &mut sender);
+        assert!(fake.take().is_empty());
     }
 
     #[test]
