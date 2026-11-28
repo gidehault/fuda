@@ -1,5 +1,6 @@
 name: Linux x64 release smoke test
 
+# Fork: disabled until the fork publishes releases (only release.yml calls it)
 on:
   workflow_call:
     inputs:

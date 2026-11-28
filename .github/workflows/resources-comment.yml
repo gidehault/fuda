@@ -3,10 +3,9 @@
 # token to comment and the Anthropic key that counts tokens, even for PRs from forks.
 name: Resources comment
 
+# Fork: disabled until the fork publishes releases
 on:
-  workflow_run:
-    workflows: [Resources]
-    types: [completed]
+  workflow_dispatch:
 
 permissions:
   actions: read

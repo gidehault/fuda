@@ -3,6 +3,7 @@
 # signs in with GitHub's OIDC token: there's no crates.io token to store.
 name: Publish to crates.io
 
+# Fork: disabled until the fork publishes releases (only release.yml calls it)
 on:
   workflow_call:
     inputs:
