@@ -590,8 +590,10 @@ mod tests {
         s.move_task(t.id, "review", None).unwrap();
         s.create_task(other.id, "B", "").unwrap();
         settle(&rt, &mut sender);
-        let kinds: Vec<String> = fake.take().iter().map(|d| d.kind.clone()).collect();
-        assert_eq!(kinds, ["task.moved", "task.created"]);
+        // Sent side by side, so in no set order.
+        let mut kinds: Vec<String> = fake.take().iter().map(|d| d.kind.clone()).collect();
+        kinds.sort();
+        assert_eq!(kinds, ["task.created", "task.moved"]);
     }
 
     #[test]
