@@ -13,6 +13,10 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
+// Fuda's own tables and migrations; a child module so it can use the private store.
+#[path = "fork.rs"]
+mod fork;
+
 /// The oldest schema version whose Kanzo can still use a database at the latest one.
 /// Adding a table or a column with a default leaves older versions working, so a board
 /// synced from a newer Kanzo still opens in an older one. Raise it to the new version
@@ -430,7 +434,7 @@ impl Store {
         let latest = MIGRATIONS.len();
         let current =
             (meta(&self.conn, "schema_version").unwrap_or(None), meta(&self.conn, "compatible").unwrap_or(None));
-        if current == (Some(latest), Some(COMPATIBLE_FROM)) {
+        if current == (Some(latest), Some(COMPATIBLE_FROM)) && fork::up_to_date(&self.conn) {
             return Ok(());
         }
         self.write(|c| {
@@ -440,7 +444,7 @@ impl Store {
                 // From a newer Kanzo, maybe synced from another machine: use it as it is
                 // when this version can, without touching its schema.
                 if meta(c, "compatible")?.is_some_and(|oldest| oldest <= latest) {
-                    return Ok(());
+                    return fork::migrate(c);
                 }
                 return Err(Error::Invalid(
                     "this board was saved by a newer version of Fuda (or by Kanzo); rebuild Fuda from source".into(),
@@ -454,7 +458,7 @@ impl Store {
                  ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 [latest.to_string(), COMPATIBLE_FROM.to_string()],
             )?;
-            Ok(())
+            fork::migrate(c)
         })
     }
 
