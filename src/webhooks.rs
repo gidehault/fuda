@@ -235,10 +235,18 @@ fn curl(d: &Delivery) -> Result<u16, String> {
         std::io::Write::write_all(&mut stdin, d.body.as_bytes()).map_err(|e| format!("cannot write to curl: {e}"))?;
     }
     let out = child.wait_with_output().map_err(|e| format!("curl failed: {e}"))?;
-    match String::from_utf8_lossy(&out.stdout).trim().parse() {
-        Ok(code) if code != 0 => Ok(code),
-        _ => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
+    curl_result(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+}
+
+/// The HTTP status, only if curl got the whole answer. A curl error is a network error, even
+/// with a status: the receiver may have sent its headers and then dropped the connection.
+fn curl_result(ok: bool, stdout: &str, stderr: &str) -> Result<u16, String> {
+    let code = stdout.trim().parse().unwrap_or(0);
+    if !ok || code == 0 {
+        let why = stderr.trim();
+        return Err(if why.is_empty() { "curl failed".into() } else { why.to_string() });
     }
+    Ok(code)
 }
 
 /// Sends a ping to webhook `id`, once, from any computer, and says the HTTP status.
@@ -449,6 +457,18 @@ mod tests {
         assert!(!args.iter().any(|a| a.contains("s3cret") || a.contains(r#"{"id":12}"#)));
         assert!(delivery(&hook(&[], None, None), "ping", "p".into(), "{}".into()).signature.is_none());
         assert!(retry(503) && retry(429) && !retry(404) && !retry(400));
+    }
+
+    #[test]
+    fn a_curl_error_is_a_failure_even_with_a_status() {
+        assert_eq!(curl_result(true, "204", ""), Ok(204));
+        assert_eq!(curl_result(true, "404\n", ""), Ok(404));
+        assert_eq!(
+            curl_result(false, "200", "curl: (28) Operation timed out"),
+            Err("curl: (28) Operation timed out".into())
+        );
+        assert_eq!(curl_result(false, "000", ""), Err("curl failed".into()));
+        assert!(curl_result(true, "", "").is_err());
     }
 
     /// Records what it is asked to send; answers from `codes`, then 200.
