@@ -8,8 +8,10 @@
 //! A child module of `store` (see the `#[path]` there), so it reaches the store's private
 //! connection and `write` without changing a line of Kanzo's code.
 
-use super::{Error, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::Serialize;
+
+use super::{Error, Result, Store};
 
 /// Append-only, like `MIGRATIONS`: never edit one after release.
 pub const FORK_MIGRATIONS: &[&str] = &[
@@ -64,10 +66,231 @@ pub(super) fn migrate(c: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// What `/api/events` calls `kind`, as the events triggers in `MIGRATIONS` write it.
+pub const EVENT_KINDS: [&str; 5] = ["task.created", "task.moved", "task.updated", "task.deleted", "comment.added"];
+
+#[allow(dead_code)] // `secret` waits for the delivery loop.
+#[derive(Debug, Clone, Serialize)]
+pub struct Webhook {
+    pub id: i64,
+    pub url: String,
+    /// Signs the body; never sent back to the board.
+    #[serde(skip)]
+    pub secret: String,
+    pub has_secret: bool,
+    /// Empty is every kind.
+    pub kinds: Vec<String>,
+    /// The project's slug; none is every project.
+    pub project: Option<String>,
+    pub project_id: Option<i64>,
+    pub status_to: Option<String>,
+    pub enabled: bool,
+    pub created_at: String,
+}
+
+/// For `add_webhook`, which needs `url`, and `update_webhook`, which changes what is set.
+/// An empty `kinds`, `project` or `status_to` clears the filter.
+#[derive(Debug, Default)]
+pub struct WebhookPatch {
+    pub url: Option<String>,
+    pub secret: Option<String>,
+    /// Comma-separated, from `EVENT_KINDS`.
+    pub kinds: Option<String>,
+    /// A project's slug.
+    pub project: Option<String>,
+    pub status_to: Option<String>,
+    pub enabled: Option<bool>,
+}
+
+/// Curl gets the URL as an argument: it must not read as an option, nor hold anything
+/// that isn't a URL. (Delivery should still pass `--globoff`, for `[]` and `{}`.)
+fn clean_url(url: &str) -> Result<String> {
+    let url = url.trim();
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"));
+    if rest.is_none_or(str::is_empty) || url.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
+        return Err(Error::Invalid(format!("not a web address: {url:?}; use http://… or https://…")));
+    }
+    if url.len() > 2048 {
+        return Err(Error::Invalid("the web address is longer than 2048 bytes".into()));
+    }
+    Ok(url.to_string())
+}
+
+fn clean_kinds(kinds: &str) -> Result<String> {
+    let mut clean: Vec<&str> = Vec::new();
+    for kind in kinds.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+        if !EVENT_KINDS.contains(&kind) {
+            return Err(Error::Invalid(format!("unknown event {kind:?}; use some of: {}", EVENT_KINDS.join(", "))));
+        }
+        if !clean.contains(&kind) {
+            clean.push(kind);
+        }
+    }
+    Ok(clean.join(","))
+}
+
+/// What a patch sets, checked before the write; `None` leaves a column as it is.
+struct Checked {
+    url: Option<String>,
+    kinds: Option<String>,
+    project_id: Option<Option<i64>>,
+    status_to: Option<Option<String>>,
+}
+
+#[allow(dead_code)] // Until the HTTP API and the delivery loop use it.
+impl Store {
+    const WEBHOOK_SELECT: &str =
+        "SELECT w.id, w.url, w.secret, w.kinds, p.slug, w.project_id, w.status_to, w.enabled, w.created_at
+         FROM fuda_webhooks w LEFT JOIN projects p ON p.id = w.project_id";
+
+    fn webhook_row(r: &Row) -> rusqlite::Result<Webhook> {
+        let secret: String = r.get(2)?;
+        let kinds: String = r.get(3)?;
+        Ok(Webhook {
+            id: r.get(0)?,
+            url: r.get(1)?,
+            has_secret: !secret.is_empty(),
+            secret,
+            kinds: kinds.split(',').filter(|k| !k.is_empty()).map(String::from).collect(),
+            project: r.get(4)?,
+            project_id: r.get(5)?,
+            status_to: r.get(6)?,
+            enabled: r.get(7)?,
+            created_at: r.get(8)?,
+        })
+    }
+
+    pub fn webhooks(&self) -> Result<Vec<Webhook>> {
+        let mut stmt = self.conn.prepare_cached(&format!("{} ORDER BY w.id", Self::WEBHOOK_SELECT))?;
+        let rows = stmt.query_map([], Self::webhook_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn webhook(&self, id: i64) -> Result<Webhook> {
+        let sql = format!("{} WHERE w.id = ?1", Self::WEBHOOK_SELECT);
+        self.conn
+            .query_row(&sql, [id], Self::webhook_row)
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("no webhook {id}")))
+    }
+
+    fn check_webhook(&self, patch: &WebhookPatch) -> Result<Checked> {
+        let project_id = match patch.project.as_deref().map(str::trim) {
+            None => None,
+            Some("") => Some(None),
+            Some(slug) => match self.project_by_slug(slug)? {
+                Some(p) => Some(Some(p.id)),
+                None => return Err(Error::NotFound(format!("no project {slug:?}"))),
+            },
+        };
+        let status_to = match patch.status_to.as_deref().map(str::trim) {
+            None => None,
+            Some("") => Some(None),
+            Some(status) => {
+                self.check_status(status)?;
+                Some(Some(status.to_string()))
+            }
+        };
+        Ok(Checked {
+            url: patch.url.as_deref().map(clean_url).transpose()?,
+            kinds: patch.kinds.as_deref().map(clean_kinds).transpose()?,
+            project_id,
+            status_to,
+        })
+    }
+
+    /// The first webhook makes `sender`, this computer's name, the one that sends them,
+    /// unless one already does.
+    pub fn add_webhook(&self, patch: WebhookPatch, sender: &str) -> Result<Webhook> {
+        let checked = self.check_webhook(&patch)?;
+        let url = checked.url.ok_or_else(|| Error::Invalid("a webhook needs a web address".into()))?;
+        let id = self.write(|c| {
+            c.execute(
+                "INSERT INTO fuda_webhooks (url, secret, kinds, project_id, status_to, enabled) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    url,
+                    patch.secret.as_deref().unwrap_or(""),
+                    checked.kinds.as_deref().unwrap_or(""),
+                    checked.project_id.flatten(),
+                    checked.status_to.flatten(),
+                    patch.enabled.unwrap_or(true),
+                ],
+            )?;
+            let id = c.last_insert_rowid();
+            c.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('webhooks_sender', ?1)", [sender.trim()])?;
+            Ok(id)
+        })?;
+        self.webhook(id)
+    }
+
+    pub fn update_webhook(&self, id: i64, patch: WebhookPatch) -> Result<Webhook> {
+        let checked = self.check_webhook(&patch)?;
+        self.write(|c| {
+            // Each column keeps its value where the patch leaves it out.
+            let changed = c.execute(
+                "UPDATE fuda_webhooks SET
+                     url        = coalesce(?2, url),
+                     secret     = coalesce(?3, secret),
+                     kinds      = coalesce(?4, kinds),
+                     project_id = CASE WHEN ?5 THEN ?6 ELSE project_id END,
+                     status_to  = CASE WHEN ?7 THEN ?8 ELSE status_to END,
+                     enabled    = coalesce(?9, enabled)
+                 WHERE id = ?1",
+                params![
+                    id,
+                    checked.url,
+                    patch.secret,
+                    checked.kinds,
+                    checked.project_id.is_some(),
+                    checked.project_id.flatten(),
+                    checked.status_to.is_some(),
+                    checked.status_to.flatten(),
+                    patch.enabled,
+                ],
+            )?;
+            if changed == 0 {
+                return Err(Error::NotFound(format!("no webhook {id}")));
+            }
+            Ok(())
+        })?;
+        self.webhook(id)
+    }
+
+    pub fn delete_webhook(&self, id: i64) -> Result<()> {
+        self.write(|c| {
+            if c.execute("DELETE FROM fuda_webhooks WHERE id = ?1", [id])? == 0 {
+                return Err(Error::NotFound(format!("no webhook {id}")));
+            }
+            Ok(())
+        })
+    }
+
+    /// The one computer that sends this board's webhooks, so two synced copies of the
+    /// board don't send each event twice.
+    pub fn webhooks_sender(&self) -> Result<Option<String>> {
+        Ok(self.conn.query_row("SELECT value FROM meta WHERE key = 'webhooks_sender'", [], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_webhooks_sender(&self, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Invalid("name the computer that sends webhooks".into()));
+        }
+        self.write(|c| {
+            c.execute(
+                "INSERT INTO meta (key, value) VALUES ('webhooks_sender', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [name],
+            )?;
+            // Other open boards show the new sender.
+            c.execute("UPDATE meta SET value = value + 1 WHERE key = 'changes'", [])?;
+            Ok(())
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::MIGRATIONS;
-    use super::super::Store;
     use super::*;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -81,12 +304,16 @@ mod tests {
         s.conn.query_row("SELECT value FROM meta WHERE key = ?1", [key], |r| r.get(0)).optional().unwrap()
     }
 
+    fn hook(url: &str) -> WebhookPatch {
+        WebhookPatch { url: Some(url.into()), ..Default::default() }
+    }
+
     #[test]
     fn a_new_board_gets_the_fork_migrations_and_kanzo_keeps_its_version() {
         let (_dir, s) = store();
         assert_eq!(meta(&s, "fork_version"), Some(FORK_MIGRATIONS.len().to_string()));
         assert_eq!(meta(&s, "schema_version"), Some(MIGRATIONS.len().to_string()));
-        s.conn.execute_batch("SELECT 1 FROM fuda_webhooks").unwrap();
+        assert!(s.webhooks().unwrap().is_empty());
     }
 
     #[test]
@@ -125,7 +352,7 @@ mod tests {
         assert_eq!(meta(&s, "fork_version"), Some(FORK_MIGRATIONS.len().to_string()));
         assert_eq!(meta(&s, "schema_version"), Some(MIGRATIONS.len().to_string()));
         assert_eq!(s.find_task("api#1").unwrap().title, "kept");
-        s.conn.execute_batch("SELECT 1 FROM fuda_webhooks").unwrap();
+        s.add_webhook(hook("https://example.com/hook"), "mac").unwrap();
     }
 
     #[test]
@@ -141,7 +368,7 @@ mod tests {
         s.migrate().unwrap();
         assert_eq!(meta(&s, "fork_version"), Some(FORK_MIGRATIONS.len().to_string()));
         assert_eq!(meta(&s, "schema_version"), Some((MIGRATIONS.len() + 1).to_string()));
-        s.conn.execute_batch("SELECT 1 FROM fuda_webhooks").unwrap();
+        assert!(s.webhooks().unwrap().is_empty());
     }
 
     #[test]
@@ -151,5 +378,114 @@ mod tests {
         s.conn.execute("UPDATE meta SET value = ?1 WHERE key = 'fork_version'", [newer.to_string()]).unwrap();
         assert!(s.migrate().unwrap_err().to_string().contains("newer version of Fuda"));
         assert_eq!(meta(&s, "fork_version"), Some(newer.to_string()));
+    }
+
+    #[test]
+    fn webhooks_are_added_changed_and_deleted() {
+        let (_dir, s) = store();
+        s.create_project("api", "", None).unwrap();
+        let changes = s.changes().unwrap();
+        let w = s
+            .add_webhook(
+                WebhookPatch {
+                    url: Some(" https://example.com/hook ".into()),
+                    secret: Some("s3cret".into()),
+                    kinds: Some("task.moved, comment.added,task.moved".into()),
+                    project: Some("API".into()),
+                    status_to: Some("review".into()),
+                    ..Default::default()
+                },
+                "mac",
+            )
+            .unwrap();
+        assert!(s.changes().unwrap() > changes);
+        assert_eq!(w.url, "https://example.com/hook");
+        assert_eq!(w.kinds, ["task.moved", "comment.added"]);
+        assert_eq!((w.project.as_deref(), w.status_to.as_deref()), (Some("api"), Some("review")));
+        assert!(w.enabled && w.has_secret && !w.created_at.is_empty());
+        let json = serde_json::to_string(&w).unwrap();
+        assert!(!json.contains("s3cret") && json.contains("\"has_secret\":true"));
+
+        let changes = s.changes().unwrap();
+        let w = s.update_webhook(w.id, WebhookPatch { enabled: Some(false), ..Default::default() }).unwrap();
+        assert!(s.changes().unwrap() > changes);
+        assert!(!w.enabled && w.has_secret && w.project.is_some(), "the rest is kept");
+        let patch = WebhookPatch {
+            kinds: Some("".into()),
+            project: Some("".into()),
+            status_to: Some("".into()),
+            secret: Some("".into()),
+            ..Default::default()
+        };
+        let w = s.update_webhook(w.id, patch).unwrap();
+        assert!(w.kinds.is_empty() && w.project.is_none() && w.status_to.is_none() && !w.has_secret);
+        assert_eq!(s.webhooks().unwrap().len(), 1);
+
+        let changes = s.changes().unwrap();
+        s.delete_webhook(w.id).unwrap();
+        assert!(s.changes().unwrap() > changes);
+        assert!(s.webhooks().unwrap().is_empty());
+        assert!(matches!(s.delete_webhook(w.id), Err(Error::NotFound(_))));
+        assert!(matches!(s.update_webhook(w.id, WebhookPatch::default()), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn a_deleted_project_takes_its_webhooks_along() {
+        let (_dir, s) = store();
+        s.create_project("api", "", None).unwrap();
+        s.add_webhook(WebhookPatch { project: Some("api".into()), ..hook("https://a.example") }, "mac").unwrap();
+        s.add_webhook(hook("https://b.example"), "mac").unwrap();
+        s.delete_project("api").unwrap();
+        let left: Vec<_> = s.webhooks().unwrap().into_iter().map(|w| w.url).collect();
+        assert_eq!(left, ["https://b.example"]);
+    }
+
+    #[test]
+    fn webhooks_refuse_what_they_cannot_use() {
+        let (_dir, s) = store();
+        for url in
+            ["", "ftp://x", "-o/tmp/x", "https://", "http://a b", "https://a\nb", "https://a\u{7f}", "example.com"]
+        {
+            assert!(matches!(s.add_webhook(hook(url), "mac"), Err(Error::Invalid(_))), "{url:?}");
+        }
+        assert!(s.add_webhook(WebhookPatch::default(), "mac").is_err(), "no url");
+        let bad =
+            |patch: WebhookPatch| s.add_webhook(WebhookPatch { url: Some("https://a.example".into()), ..patch }, "mac");
+        assert!(matches!(
+            bad(WebhookPatch { kinds: Some("task.moved,task.exploded".into()), ..Default::default() }),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            bad(WebhookPatch { status_to: Some("backlog".into()), ..Default::default() }),
+            Err(Error::Invalid(_))
+        ));
+        assert!(matches!(
+            bad(WebhookPatch { project: Some("nope".into()), ..Default::default() }),
+            Err(Error::NotFound(_))
+        ));
+        assert!(s.webhooks().unwrap().is_empty(), "nothing refused was saved");
+        assert_eq!(s.webhooks_sender().unwrap(), None);
+
+        let w = s.add_webhook(hook("http://localhost:9000/x?a=1"), "mac").unwrap();
+        let changes = s.changes().unwrap();
+        assert!(s.update_webhook(w.id, hook("-K/etc/passwd")).is_err());
+        assert_eq!(s.changes().unwrap(), changes);
+        assert_eq!(s.webhook(w.id).unwrap().url, "http://localhost:9000/x?a=1");
+    }
+
+    #[test]
+    fn the_first_webhook_picks_the_computer_that_sends() {
+        let (_dir, s) = store();
+        assert_eq!(s.webhooks_sender().unwrap(), None);
+        s.add_webhook(hook("https://a.example"), "mac").unwrap();
+        assert_eq!(s.webhooks_sender().unwrap().as_deref(), Some("mac"));
+        s.add_webhook(hook("https://b.example"), "linux").unwrap();
+        assert_eq!(s.webhooks_sender().unwrap().as_deref(), Some("mac"), "the sender stays");
+
+        let changes = s.changes().unwrap();
+        s.set_webhooks_sender(" linux ").unwrap();
+        assert!(s.changes().unwrap() > changes);
+        assert_eq!(s.webhooks_sender().unwrap().as_deref(), Some("linux"));
+        assert!(matches!(s.set_webhooks_sender("  "), Err(Error::Invalid(_))));
     }
 }

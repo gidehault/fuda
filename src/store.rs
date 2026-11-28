@@ -16,6 +16,8 @@ use serde::Serialize;
 // Fuda's own tables and migrations; a child module so it can use the private store.
 #[path = "fork.rs"]
 mod fork;
+#[allow(unused_imports)] // Until the HTTP API uses them.
+pub use fork::{EVENT_KINDS, Webhook, WebhookPatch};
 
 /// The oldest schema version whose Kanzo can still use a database at the latest one.
 /// Adding a table or a column with a default leaves older versions working, so a board
