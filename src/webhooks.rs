@@ -51,6 +51,8 @@ const RETRY_AFTER: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(
 /// One POST to one webhook.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delivery {
+    /// The webhook's id, to check it still wants this before a retry.
+    pub webhook: i64,
     pub url: String,
     /// `X-Fuda-Event`: the event's kind, or `ping`.
     pub kind: String,
@@ -112,7 +114,22 @@ fn payload(store: &Store, e: &HookEvent) -> store::Result<Value> {
 
 fn delivery(w: &Webhook, kind: &str, id: String, body: String) -> Delivery {
     let signature = (!w.secret.is_empty()).then(|| sign(&w.secret, body.as_bytes()));
-    Delivery { url: w.url.clone(), kind: kind.into(), id, body, signature }
+    Delivery { webhook: w.id, url: w.url.clone(), kind: kind.into(), id, body, signature }
+}
+
+/// Whether a retry may still go: its webhook is on, with the same address and secret, and this
+/// computer still sends, on its own board. When the board can't be read, it doesn't go.
+fn still_wanted(home: &Home, me: &str, d: &Delivery) -> bool {
+    if matches!(Net::load(home), Net::Joined(_)) {
+        return false;
+    }
+    let Ok(store) = home.store() else { return false };
+    let Ok(w) = store.webhook(d.webhook) else { return false };
+    let signature = (!w.secret.is_empty()).then(|| sign(&w.secret, d.body.as_bytes()));
+    w.enabled
+        && w.url == d.url
+        && signature == d.signature
+        && store.webhooks_sender().ok().flatten().as_deref() == Some(me)
 }
 
 fn delivery_id(e: &HookEvent) -> String {
@@ -288,7 +305,8 @@ struct Sender {
     delays: [Duration; 3],
     stamp: Option<(u64, Option<[u8; 4]>)>,
     waiting: VecDeque<Attempt>,
-    sending: JoinSet<(Attempt, Result<u16, String>)>,
+    /// What each delivery got; none for a retry dropped as its webhook no longer wants it.
+    sending: JoinSet<(Attempt, Option<Result<u16, String>>)>,
     /// The last failure to read the board, said once.
     said: Option<String>,
 }
@@ -335,22 +353,26 @@ impl Sender {
         }
     }
 
-    /// Starts the deliveries that are due, a few at a time, off the runtime.
+    /// Starts the deliveries that are due, a few at a time, off the runtime. A retry first checks
+    /// that its webhook still wants it.
     fn start(&mut self) {
         let now = Instant::now();
         while self.sending.len() < AT_ONCE {
             let Some(i) = self.waiting.iter().position(|a| a.due <= now) else { break };
             let Some(a) = self.waiting.remove(i) else { break };
             let (transport, d) = (self.transport.clone(), a.delivery.clone());
+            let (home, me, retry) = (self.home.clone(), self.me.clone(), a.tries > 0);
             self.sending.spawn(async move {
-                let sent = tokio::task::spawn_blocking(move || transport(&d)).await;
-                (a, sent.unwrap_or_else(|e| Err(e.to_string())))
+                let run = move || (!retry || still_wanted(&home, &me, &d)).then(|| transport(&d));
+                let sent = tokio::task::spawn_blocking(run).await;
+                (a, sent.unwrap_or_else(|e| Some(Err(e.to_string()))))
             });
         }
     }
 
     /// Queues a failed delivery again after its wait, or says it failed for good.
-    fn done(&mut self, a: Attempt, sent: Result<u16, String>) {
+    fn done(&mut self, a: Attempt, sent: Option<Result<u16, String>>) {
+        let Some(sent) = sent else { return };
         let (why, again) = match sent {
             Ok(code) if (200..300).contains(&code) => return,
             Ok(code) => (format!("HTTP {code}"), retry(code)),
@@ -503,6 +525,42 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let home = Home::open(tmp.path().to_path_buf()).unwrap();
         (tmp, home)
+    }
+
+    #[test]
+    fn a_retry_is_dropped_once_its_webhook_no_longer_wants_it() {
+        let changes: [fn(&Store, i64); 4] = [
+            |s, id| drop(s.update_webhook(id, WebhookPatch { enabled: Some(false), ..Default::default() })),
+            |s, id| drop(s.update_webhook(id, WebhookPatch { secret: Some("other".into()), ..Default::default() })),
+            |s, id| {
+                drop(s.update_webhook(id, WebhookPatch { url: Some("https://b.example".into()), ..Default::default() }))
+            },
+            |s, _| s.set_webhooks_sender("linux").unwrap(),
+        ];
+        for (i, change) in changes.into_iter().enumerate() {
+            let (_tmp, home) = board();
+            let rt = runtime();
+            let s = home.store().unwrap();
+            let p = s.create_project("api", "", None).unwrap();
+            add_hook(&home, WebhookPatch { secret: Some("s3cret".into()), ..Default::default() });
+            let id = s.webhooks().unwrap()[0].id;
+            let fake = Fake::default();
+            let mut sender = sender(&home, &fake);
+            settle(&rt, &mut sender);
+            fake.codes.lock().unwrap().extend([503, 503]);
+            s.create_task(p.id, "A", "").unwrap();
+            rt.block_on(async {
+                sender.look().await;
+                sender.start();
+                let (a, sent) = sender.sending.join_next().await.unwrap().unwrap();
+                sender.done(a, sent);
+            });
+            assert_eq!((fake.take().len(), sender.waiting.len()), (1, 1), "failed once, retry waiting");
+            change(&s, id);
+            settle(&rt, &mut sender);
+            assert!(fake.take().is_empty(), "change {i}: the retry isn't sent");
+            assert!(sender.waiting.is_empty());
+        }
     }
 
     fn sender(home: &Home, fake: &Fake) -> Sender {
