@@ -138,7 +138,9 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
         // when they pull, and a Pi would forget its listen.
         // push.json and its temporary copy hold this computer's push key and browsers.
         let (share, push) = (format!(":(exclude){}", crate::share::FILE), format!(":(exclude){}*", crate::push::FILE));
-        git(&["add", "--all", "--", ".", ":(exclude)config.toml", &share, &push])?;
+        // webhooks.json and its temporary copy: where this computer got to in sending webhooks.
+        let hooks = format!(":(exclude){}*", crate::webhooks::FILE);
+        git(&["add", "--all", "--", ".", ":(exclude)config.toml", &share, &push, &hooks])?;
         if lock.is_some() { String::new() } else { format!("\n{NO_LOCKS}") }
     };
     if !git_ok(&["diff", "--cached", "--quiet"]) {
@@ -346,6 +348,22 @@ mod tests {
         assert_eq!(laptop.store().unwrap().list_projects().unwrap()[0].slug, "pi");
         assert!(!git(&pi.dir, false, &["ls-files"]).unwrap().contains(crate::push::FILE));
         assert!(!laptop.dir.join(crate::push::FILE).exists());
+    }
+
+    #[test]
+    fn where_webhooks_got_to_stays_on_each_machine() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pi, laptop) = two_machines(tmp.path());
+        let file = crate::webhooks::FILE;
+        std::fs::write(pi.dir.join(file), r#"{"event":1,"nonce":2}"#).unwrap();
+        std::fs::write(pi.dir.join(format!("{file}.tmp")), "{}").unwrap();
+        pi.store().unwrap().create_project("pi", "", None).unwrap();
+        sync(&pi, None, false).unwrap();
+        sync(&laptop, None, false).unwrap();
+
+        assert_eq!(laptop.store().unwrap().list_projects().unwrap()[0].slug, "pi");
+        assert!(!git(&pi.dir, false, &["ls-files"]).unwrap().contains(file));
+        assert!(!laptop.dir.join(file).exists());
     }
 
     #[test]
