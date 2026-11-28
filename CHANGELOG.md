@@ -4,13 +4,17 @@ Fuda is a modified version of [Kanzo](https://github.com/emanuele-em/kanzo), und
 
 ### Changes
 
-- Renamed to Fuda: the program is `fuda`, the board runs on port 4243, its data lives in `~/fuda` (or `FUDA_HOME`), and the background service is named after Fuda. ([#1](https://github.com/gidehault/fuda/pull/2))
-- Turned off auto-update: `fuda update` and the board no longer install Kanzo releases, and say to rebuild from source instead. ([#1](https://github.com/gidehault/fuda/pull/2))
-- Turned off the release, crates.io and resources workflows until the fork publishes releases; CI still checks every pull request. ([#1](https://github.com/gidehault/fuda/pull/2))
+- Renamed to Fuda: the program is `fuda`, the board runs on port 4243, its data lives in `~/fuda` (or `FUDA_HOME`), and the background service is named after Fuda. ([#2](https://github.com/gidehault/fuda/pull/2))
+- Turned off auto-update: `fuda update` and the board no longer install Kanzo releases, and say to rebuild from source instead. ([#2](https://github.com/gidehault/fuda/pull/2))
+- Turned off the release, crates.io and resources workflows until the fork publishes releases; CI still checks every pull request. ([#2](https://github.com/gidehault/fuda/pull/2))
+
+### Features
+
+- Webhooks: the board POSTs its events (task created, moved, updated, deleted, comment added) as signed JSON to the addresses set in Settings, filtered by event, project and target column, from one computer per board. ([#3](https://github.com/gidehault/fuda/pull/3))
 
 ### Compatibility
 
-- A data folder from upstream Kanzo opens in Fuda unchanged (the file is still `kanzo.db`); the reverse is not guaranteed once the fork adds its own migrations. ([#1](https://github.com/gidehault/fuda/pull/2))
+- A data folder from upstream Kanzo opens in Fuda unchanged (the file is still `kanzo.db`); upstream Kanzo still opens a Fuda board, ignoring the fork's own `fuda_` tables, which follow their own migration track. ([#2](https://github.com/gidehault/fuda/pull/2))
 
 ## 0.4.2
 

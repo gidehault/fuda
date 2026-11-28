@@ -44,8 +44,9 @@ Pour tout changement de l'UI : tester dans un navigateur, en clair et en sombre.
   compatibles Safari 13.1, Chrome 80, Firefox 78 (pas de `?.=`, pas de `structuredClone`,
   pas de top-level await, etc.).
 - **Une connexion SQLite courte par opération.** Ne pas garder de connexion ouverte.
-- **Migrations append-only** : on ajoute une entrée à la fin de `MIGRATIONS` dans
-  `src/store.rs`, on ne modifie jamais une migration existante. Toute nouvelle table doit
+- **Migrations append-only** : on ajoute une entrée à la fin de `FORK_MIGRATIONS` dans
+  `src/fork.rs` (jamais dans `MIGRATIONS` de `src/store.rs`, réservé à l'amont), on ne
+  modifie jamais une migration existante. Tables du fork préfixées `fuda_`. Toute nouvelle table doit
   avoir ses triggers `UPDATE meta SET value = value + 1 WHERE key = 'changes'` comme les autres.
 - **Petits commits** : un changement par commit, sujet court à l'impératif, corps qui dit pourquoi.
 
