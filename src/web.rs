@@ -22,6 +22,9 @@ use crate::share::{self, Change, Net};
 use crate::store::{self, Error, ImagesOf, Store, TaskPatch};
 use crate::{sync, update};
 
+#[path = "webhooks_web.rs"]
+mod webhooks_web;
+
 const INDEX: &str = include_str!("index.html");
 const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
 const APP_JS: &str = include_str!("app.js");
@@ -241,6 +244,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .route("/remote/{*path}", any(remote))
         .merge(board)
         .merge(notifications)
+        .merge(webhooks_web::routes())
         .merge(agents)
         .layer(Extension(guard.clone()))
         .layer(middleware::from_fn_with_state(guard, protect))
@@ -1812,5 +1816,137 @@ mod tests {
             assert!(!proxied.allows(bad), "{bad}");
         }
         assert!(proxied.listed("board.example.ts.net:443") && !proxied.listed("localhost:4243"));
+    }
+
+    /// The status and JSON body of `method path` with `body`, on a board for this computer.
+    async fn send_json(home: &Home, method: &str, path: &str, body: &str) -> (String, serde_json::Value) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let guard = Arc::new(Guard::new(port, Ipv4Addr::LOCALHOST.into(), Net::Private, Vec::new()));
+        let app = router(home.clone(), guard, CancellationToken::new(), Arc::new(Push::load(home)));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!(
+            "{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        conn.write_all(request.as_bytes()).await.unwrap();
+        let mut reply = String::new();
+        conn.read_to_string(&mut reply).await.unwrap();
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        (head.split(' ').nth(1).unwrap().to_string(), serde_json::from_str(body).unwrap_or(serde_json::Value::Null))
+    }
+
+    #[test]
+    fn webhooks_are_added_changed_and_removed_and_never_show_their_secret() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            home.store().unwrap().create_project("api", "", None).unwrap();
+            let me = crate::home::hostname();
+
+            let (code, empty) = get_from(&home, "/api/webhooks").await;
+            assert_eq!(code, "200");
+            assert_eq!(empty["webhooks"], json!([]));
+            assert_eq!(empty["sender"], json!(null));
+            assert_eq!(empty["this_computer"], json!(me));
+            assert_eq!(empty["kinds"], json!(store::EVENT_KINDS));
+
+            let new = r#"{"url":"https://hooks.example/a","secret":"s3cret","kinds":["task.moved"],"project":"api","status_to":"review"}"#;
+            let (code, hook) = send_json(&home, "POST", "/api/webhooks", new).await;
+            assert_eq!(code, "200", "{hook}");
+            assert_eq!(hook["has_secret"], json!(true));
+            assert_eq!(hook["kinds"], json!(["task.moved"]));
+            assert_eq!((hook["project"].as_str(), hook["status_to"].as_str()), (Some("api"), Some("review")));
+            let id = hook["id"].as_i64().unwrap();
+
+            let path = format!("/api/webhooks/{id}");
+            let (code, hook) = send_json(&home, "PATCH", &path, r#"{"enabled":false,"kinds":"","project":""}"#).await;
+            assert_eq!(code, "200", "{hook}");
+            assert_eq!((hook["enabled"].as_bool(), hook["kinds"].clone(), hook["project"].clone()), (Some(false), json!([]), json!(null)));
+            assert_eq!(hook["has_secret"], json!(true), "a patch without a secret keeps it");
+
+            let (code, all) = get_from(&home, "/api/webhooks").await;
+            assert_eq!((code.as_str(), all["webhooks"].as_array().map(Vec::len)), ("200", Some(1)));
+            assert_eq!(all["sender"], json!(me), "the first webhook makes this computer the sender");
+            for reply in [&hook, &all] {
+                assert!(!reply.to_string().contains("s3cret") && reply["secret"].is_null(), "{reply}");
+            }
+
+            let (code, _) = send_json(&home, "DELETE", &path, "").await;
+            assert_eq!(code, "200");
+            let (code, _) = send_json(&home, "DELETE", &path, "").await;
+            assert_eq!(code, "404");
+            let (code, _) = send_json(&home, "PATCH", &path, r#"{"enabled":true}"#).await;
+            assert_eq!(code, "404");
+            let (code, _) = send_json(&home, "POST", &format!("{path}/test"), "").await;
+            assert_eq!(code, "404", "an unknown webhook is not pinged");
+        });
+    }
+
+    #[test]
+    fn a_bad_webhook_is_refused_with_the_reason() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            for bad in [
+                r#"{"url":"ftp://hooks.example"}"#,
+                r#"{"url":"-o /etc/passwd"}"#,
+                r#"{}"#,
+                r#"{"url":"https://a.example","kinds":"task.eaten"}"#,
+            ] {
+                let (code, reply) = send_json(&home, "POST", "/api/webhooks", bad).await;
+                assert_eq!(code, "400", "{bad}: {reply}");
+                assert!(reply["error"].as_str().is_some_and(|e| !e.is_empty()), "{reply}");
+            }
+            assert!(home.store().unwrap().webhooks().unwrap().is_empty());
+        });
+    }
+
+    #[test]
+    fn this_computer_takes_over_sending_webhooks() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let s = home.store().unwrap();
+            s.add_webhook(
+                store::WebhookPatch { url: Some("https://hooks.example/a".into()), ..Default::default() },
+                "other-mac",
+            )
+            .unwrap();
+            let (_, before) = get_from(&home, "/api/webhooks").await;
+            assert_eq!(before["sender"], json!("other-mac"));
+            let (code, after) = send_json(&home, "POST", "/api/webhooks/sender", "").await;
+            assert_eq!(code, "200", "{after}");
+            assert_eq!(after["sender"], json!(crate::home::hostname()));
+            assert_eq!(s.webhooks_sender().unwrap(), Some(crate::home::hostname()));
+        });
+    }
+
+    #[test]
+    fn only_this_computer_sets_up_webhooks() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let tmp = tempfile::tempdir().unwrap();
+            let home = test_home(&tmp);
+            let guest = Some(IpAddr::from([192, 168, 1, 9]));
+            let head = |line: &str| format!("{line} HTTP/1.0\r\nHost: 127.0.0.1:PORT");
+            let new = r#"{"url":"https://hooks.example/a"}"#;
+            for line in [
+                "GET /api/webhooks",
+                "POST /api/webhooks",
+                "PATCH /api/webhooks/1",
+                "DELETE /api/webhooks/1",
+                "POST /api/webhooks/1/test",
+                "POST /api/webhooks/sender",
+            ] {
+                assert_eq!(status(&home, Net::Sharing, &[], guest, &head(line), new).await, "403", "{line}");
+            }
+            assert!(home.store().unwrap().webhooks().unwrap().is_empty(), "a guest on the network adds nothing");
+            assert_eq!(status(&home, Net::Sharing, &[], None, &head("POST /api/webhooks"), new).await, "200");
+        });
     }
 }

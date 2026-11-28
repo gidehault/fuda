@@ -242,7 +242,6 @@ fn curl(d: &Delivery) -> Result<u16, String> {
 }
 
 /// Sends a ping to webhook `id`, once, from any computer, and says the HTTP status.
-#[allow(dead_code)] // Until POST /api/webhooks/{id}/test uses it.
 pub async fn send_test(home: &Home, id: i64) -> Result<u16, String> {
     send_test_with(home, id, Arc::new(curl)).await
 }

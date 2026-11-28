@@ -153,7 +153,6 @@ struct Checked {
     status_to: Option<Option<String>>,
 }
 
-#[allow(dead_code)] // Until the HTTP API and the delivery loop use it.
 impl Store {
     const WEBHOOK_SELECT: &str =
         "SELECT w.id, w.url, w.secret, w.kinds, p.slug, w.project_id, w.status_to, w.enabled, w.created_at
