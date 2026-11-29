@@ -26,7 +26,7 @@ use crate::{sync, update};
 mod webhooks_web;
 
 const INDEX: &str = include_str!("index.html");
-const IMAGE_LIMIT: usize = 25 * 1024 * 1024;
+const IMAGE_LIMIT: usize = crate::images::LIMIT;
 const APP_JS: &str = include_str!("app.js");
 const SW_JS: &str = include_str!("sw.js");
 const ZH_CN_JS: &str = include_str!("zh-cn.js");
@@ -950,24 +950,10 @@ async fn delete_comment(State(home): Shared, Path(id): Path<i64>) -> Response {
 
 async fn save_image(State(home): Shared, headers: HeaderMap, body: Bytes) -> Reply {
     let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
-    let Some((ext, _)) = store::IMAGE_TYPES.iter().find(|(_, m)| Some(*m) == mime) else {
-        return Err(fail(StatusCode::BAD_REQUEST, "paste a PNG, JPEG, GIF or WebP image"));
-    };
-    if body.is_empty() {
-        return Err(fail(StatusCode::BAD_REQUEST, "the image is empty"));
-    }
-    let path = blocking(move || -> std::io::Result<std::path::PathBuf> {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        body.hash(&mut hasher);
-        let path = home.images().join(format!("{:016x}.{ext}", hasher.finish()));
-        if !path.exists() {
-            crate::home::write_whole(&path, &body)?;
-        }
-        Ok(path)
-    })
-    .await?
-    .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("cannot save the image: {e}")))?;
+    let ext = crate::images::check(mime, &body).map_err(|e| fail(StatusCode::BAD_REQUEST, e))?;
+    let path = blocking(move || crate::images::write(&home.images(), ext, &body))
+        .await?
+        .map_err(|e| fail(StatusCode::INTERNAL_SERVER_ERROR, format!("cannot save the image: {e}")))?;
     let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Json(json!({ "file": file, "path": path.display().to_string() })).into_response())
 }
