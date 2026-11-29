@@ -2,7 +2,8 @@
 //! `home.images()` under its content's hash, `<hash16>.<ext>`: the folder `kanzo sync` and
 //! `kanzo share` already carry, so an image an agent sends follows the board like a pasted one.
 
-use std::io;
+use std::fs::File;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
@@ -17,6 +18,9 @@ use crate::store::{self, Error, IMAGE_TYPES};
 pub const LIMIT: usize = 25 * 1024 * 1024;
 /// An agent sends an image in base64, a third larger than the image.
 pub const MCP_BODY_LIMIT: usize = LIMIT / 3 * 4 + (1 << 20);
+/// What one call may attach in all, four images at the limit. An HTTP body already stops near
+/// this; a list of local paths has no other bound.
+const CALL_LIMIT: usize = 4 * LIMIT;
 /// How many images `get_task` sends; it names the others.
 const SENT: usize = 5;
 
@@ -72,21 +76,21 @@ pub struct Attached {
 /// Saves the images an agent sent, all or none, and returns their files. Only an agent on
 /// this computer (`local`) can send a path.
 pub fn save(dir: &Path, images: Option<&[Attached]>, local: bool) -> store::Result<Vec<String>> {
-    let mut checked = Vec::new();
+    let (mut checked, mut total) = (Vec::new(), 0);
     for image in images.unwrap_or_default() {
         let (mime, bytes) = match image {
             Attached { path: Some(path), .. } if local => read(path)?,
             Attached { path: Some(_), .. } => {
                 return Err(Error::Invalid("Over HTTP, send images as data and mime, not path.".into()));
             }
-            Attached { data: Some(data), mime, .. } => {
-                let data: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-                let bytes = B64.decode(data).map_err(|_| Error::Invalid("image data is not base64".into()))?;
-                (mime.clone().unwrap_or_default(), bytes)
-            }
+            Attached { data: Some(data), mime, .. } => (mime.clone().unwrap_or_default(), decode(data)?),
             _ => return Err(Error::Invalid("Each image needs data and mime, or path.".into())),
         };
         let ext = check(Some(&mime), &bytes).map_err(Error::Invalid)?;
+        total += bytes.len();
+        if total > CALL_LIMIT {
+            return Err(Error::Invalid("the images are over 100 MB in all".into()));
+        }
         checked.push((ext, bytes));
     }
     let mut files = Vec::new();
@@ -97,6 +101,35 @@ pub fn save(dir: &Path, images: Option<&[Attached]>, local: bool) -> store::Resu
     Ok(files)
 }
 
+/// Base64 that would decode to more than an image's limit is refused before it is decoded.
+fn decode(data: &str) -> store::Result<Vec<u8>> {
+    let data: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let padding = data.bytes().rev().take_while(|b| *b == b'=').count().min(2);
+    if (data.len() / 4 * 3).saturating_sub(padding) > LIMIT {
+        return Err(Error::Invalid("the image is over 25 MB".into()));
+    }
+    B64.decode(data).map_err(|_| Error::Invalid("image data is not base64".into()))
+}
+
+/// A regular file's bytes, at most `LIMIT`: a pipe or a growing file can't make it read more.
+fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    let not_file = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    // Checked before opening too, as opening a pipe waits for a writer.
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_file());
+    }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(not_file());
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > LIMIT {
+        return Err(io::Error::new(io::ErrorKind::FileTooLarge, "the image is over 25 MB"));
+    }
+    Ok(bytes)
+}
+
 /// A local image's type, by its extension, and its bytes.
 fn read(path: &str) -> store::Result<(String, Vec<u8>)> {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -104,11 +137,11 @@ fn read(path: &str) -> store::Result<(String, Vec<u8>)> {
     let Some((_, mime)) = IMAGE_TYPES.iter().find(|(e, _)| *e == ext) else {
         return Err(Error::Invalid(format!("{path} is not a PNG, JPEG, GIF or WebP file")));
     };
-    let unreadable = |e: io::Error| Error::Invalid(format!("cannot read {path}: {e}"));
-    if std::fs::metadata(path).map_err(unreadable)?.len() > LIMIT as u64 {
-        return Err(Error::Invalid("the image is over 25 MB".into()));
-    }
-    Ok((mime.to_string(), std::fs::read(path).map_err(unreadable)?))
+    let bytes = read_file(Path::new(path)).map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => Error::Invalid(e.to_string()),
+        _ => Error::Invalid(format!("cannot read {path}: {e}")),
+    })?;
+    Ok((mime.to_string(), bytes))
 }
 
 /// On a computer that joined a shared board, the host can't read this computer's paths: the
@@ -133,7 +166,10 @@ pub fn content(dir: &Path, file: &str) -> Result<ContentBlock, String> {
     let (Some((_, mime)), true) = (mime, store::valid_image_file(file)) else {
         return Err(format!("{file:?} is not an image Fuda saved"));
     };
-    let bytes = std::fs::read(dir.join(file)).map_err(|_| format!("No image {file} on this board."))?;
+    let bytes = read_file(&dir.join(file)).map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => e.to_string(),
+        _ => format!("No image {file} on this board."),
+    })?;
     Ok(ContentBlock::image(B64.encode(bytes), *mime))
 }
 
@@ -195,6 +231,54 @@ mod tests {
         let refused = save(dir.path(), Some(&[Attached { data: None, mime: None, path }]), true).unwrap_err();
         assert_eq!(refused.to_string(), "the image is over 25 MB");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "only big.png");
+        // Saved by hand, as if the board took a bigger one once: never sent whole.
+        let saved = "0123456789abcdef.png";
+        std::fs::rename(&shot, dir.path().join(saved)).unwrap();
+        assert_eq!(content(dir.path(), saved).unwrap_err(), "the image is over 25 MB");
+    }
+
+    #[test]
+    fn base64_too_long_is_refused_before_decoding() {
+        // Not even base64: refused for its length alone.
+        let long = "!".repeat(LIMIT / 3 * 4 + 8);
+        assert_eq!(decode(&long).unwrap_err().to_string(), "the image is over 25 MB");
+        let at_limit = B64.encode(vec![0; LIMIT]);
+        assert_eq!(decode(&at_limit).unwrap().len(), LIMIT);
+    }
+
+    #[test]
+    fn one_call_attaches_at_most_100_mb() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = |n: u8| {
+            let mut bytes = vec![n; LIMIT];
+            bytes[..PNG.len()].copy_from_slice(PNG);
+            Attached { data: Some(B64.encode(bytes)), mime: Some("image/png".into()), path: None }
+        };
+        let images: Vec<Attached> = (0..5).map(image).collect();
+        let refused = save(dir.path(), Some(&images), true).unwrap_err();
+        assert_eq!(refused.to_string(), "the images are over 100 MB in all");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_regular_files_are_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("x.png");
+        std::fs::create_dir(&folder).unwrap();
+        let path = Some(folder.display().to_string());
+        let refused = save(dir.path(), Some(&[Attached { data: None, mime: None, path }]), true).unwrap_err();
+        assert!(refused.to_string().ends_with("not a regular file"), "{refused}");
+        // A pipe is refused without waiting for a writer.
+        let fifo = dir.path().join("0123456789abcdef.png");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        assert_eq!(
+            content(dir.path(), "0123456789abcdef.png").unwrap_err(),
+            "No image 0123456789abcdef.png on this board."
+        );
+        let path = Some(fifo.display().to_string());
+        let refused = save(dir.path(), Some(&[Attached { data: None, mime: None, path }]), true).unwrap_err();
+        assert!(refused.to_string().ends_with("not a regular file"), "{refused}");
     }
 
     #[test]
