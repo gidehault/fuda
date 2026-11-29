@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use rmcp::model::ContentBlock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -16,6 +17,8 @@ use crate::store::{self, Error, IMAGE_TYPES};
 pub const LIMIT: usize = 25 * 1024 * 1024;
 /// An agent sends an image in base64, a third larger than the image.
 pub const MCP_BODY_LIMIT: usize = LIMIT / 3 * 4 + (1 << 20);
+/// How many images `get_task` sends; it names the others.
+const SENT: usize = 5;
 
 /// The extension of an image of type `mime`, or why it is refused.
 pub fn check(mime: Option<&str>, bytes: &[u8]) -> Result<&'static str, String> {
@@ -121,6 +124,33 @@ pub fn inline_paths(args: Option<&mut Map<String, Value>>) -> Result<(), String>
         }
     }
     Ok(())
+}
+
+/// One saved image as MCP content. `file` may be its whole path, as `get_task` shows it.
+pub fn content(dir: &Path, file: &str) -> Result<ContentBlock, String> {
+    let file = file.trim().rsplit(['/', '\\']).next().unwrap_or_default();
+    let mime = IMAGE_TYPES.iter().find(|(e, _)| file.rsplit_once('.').is_some_and(|(_, x)| x == *e));
+    let (Some((_, mime)), true) = (mime, store::valid_image_file(file)) else {
+        return Err(format!("{file:?} is not an image Fuda saved"));
+    };
+    let bytes = std::fs::read(dir.join(file)).map_err(|_| format!("No image {file} on this board."))?;
+    Ok(ContentBlock::image(B64.encode(bytes), *mime))
+}
+
+/// The first images as content, then a line naming the others.
+pub fn contents(dir: &Path, files: Vec<String>) -> Vec<ContentBlock> {
+    let (mut out, mut rest) = (Vec::new(), Vec::new());
+    for file in files {
+        match content(dir, &file) {
+            Ok(image) if out.len() < SENT => out.push(image),
+            _ => rest.push(file),
+        }
+    }
+    if !rest.is_empty() {
+        let images = if rest.len() == 1 { "image" } else { "images" };
+        out.push(ContentBlock::text(format!("{} more {images}: get_image {}", rest.len(), rest.join(", "))));
+    }
+    out
 }
 
 /// What a tool adds to its reply when it saved images.
