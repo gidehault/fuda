@@ -137,12 +137,12 @@ pub fn content(dir: &Path, file: &str) -> Result<ContentBlock, String> {
     Ok(ContentBlock::image(B64.encode(bytes), *mime))
 }
 
-/// The first images as content, then a line naming the others.
+/// The first images as content, then a line naming the others, which are never read.
 pub fn contents(dir: &Path, files: Vec<String>) -> Vec<ContentBlock> {
     let (mut out, mut rest) = (Vec::new(), Vec::new());
     for file in files {
-        match content(dir, &file) {
-            Ok(image) if out.len() < SENT => out.push(image),
+        match (out.len() < SENT).then(|| content(dir, &file)) {
+            Some(Ok(image)) => out.push(image),
             _ => rest.push(file),
         }
     }
