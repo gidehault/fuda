@@ -721,9 +721,12 @@ impl ServerHandler for Kanzo {
             let client = share::handshake(context.peer.peer_info().as_deref(), &context.meta);
             let upstream = upstream.as_mut().expect("set above");
             let mut args = request.arguments;
-            if let Err(e) = images::inline_paths(args.as_mut()) {
-                return Ok(reply(Err(e)).into());
-            }
+            // Reads files, like the store work tools do on blocking threads.
+            let inlined = tokio::task::spawn_blocking(move || images::inline_paths(args.as_mut()).map(|()| args));
+            let args = match inlined.await.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
+                Ok(args) => args,
+                Err(e) => return Ok(reply(Err(e)).into()),
+            };
             return Ok(match upstream.call(client, &request.name, args).await {
                 Ok((text, images)) => {
                     let mut result = reply(Ok(text));
