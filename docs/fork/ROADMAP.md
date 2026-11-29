@@ -32,7 +32,7 @@ Pour chaque phase : **décisions ouvertes** (à poser à l'utilisateur avant de 
 **Acceptation** : `cargo test` passe, `kanzo update` ne peut plus installer une release amont,
 le README dit que c'est un fork.
 
-**Fait** (branche `fork/setup`, PR #1) : nom « Fuda », binaire `fuda`, port 4243, dossier
+**Fait** (branche `fork/setup`, PR #2) : nom « Fuda », binaire `fuda`, port 4243, dossier
 `~/fuda` (`FUDA_HOME`), fichier de données toujours `kanzo.db`. Auto-update désactivé
 (`fuda update` renvoie vers une recompilation). CI conservée ; workflows de publication
 passés en `workflow_dispatch`. Encart fork dans le README, section `## Fork` du CHANGELOG.
@@ -40,6 +40,14 @@ passés en `workflow_dispatch`. Encart fork dans le README, section `## Fork` du
 ---
 
 ## Phase 1 : webhooks sur événements
+
+**Fait** (branche `fork/webhooks`, PR #3). Décisions : tous les événements, filtrables par
+type, projet et colonne d'arrivée ; liste dans `kanzo.db` (table `fuda_webhooks`, donc
+synchronisée, secret compris) ; **une seule machine émettrice par board**
+(`meta.webhooks_sender`, nom d'hôte, modifiable dans Settings), car un curseur local seul
+n'empêchait pas deux machines synchronisées d'envoyer chacune. Curseur local
+`webhooks.json`, hors sync. Charge utile = état courant de la tâche au moment de l'envoi.
+Événements purgés (`events_kept`) avant envoi : perdus, signalés dans le journal.
 
 **Décisions ouvertes**
 - Événements à exposer (proposition : tous ceux de la table `events`, filtrables par webhook).
@@ -247,11 +255,10 @@ inspiration, sur une base plus ancienne (0.1.3).
 
 ## Risque transverse : numérotation des migrations
 
-Les migrations du fork (phases 1 à 4) s'ajoutent à la fin de `MIGRATIONS`. Si l'amont
-ajoute les siennes, un rebase les fera tomber au même rang : une base déjà migrée par le
-fork sauterait alors des migrations amont, ou l'inverse. Au rebase, garder les migrations
-amont d'abord et réajouter celles du fork après. Envisager une piste de migrations propre
-au fork (table ou clé `meta` séparée) : **décision à prendre en phase 1**.
+**Tranché en phase 1** : le fork a sa propre piste de migrations, `FORK_MIGRATIONS` dans
+`src/fork.rs`, suivie par la clé `meta.fork_version`. `MIGRATIONS` et `schema_version` restent
+ceux de l'amont : un rebase n'y crée jamais de conflit de rang, et un Kanzo amont ouvre
+toujours la base. Les tables du fork sont préfixées `fuda_`.
 
 ## Hors périmètre (pour l'instant)
 

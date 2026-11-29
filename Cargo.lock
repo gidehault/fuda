@@ -523,6 +523,7 @@ dependencies = [
  "clap",
  "dirs",
  "getrandom",
+ "hmac",
  "if-addrs",
  "libc",
  "p256",

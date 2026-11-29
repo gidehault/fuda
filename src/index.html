@@ -670,6 +670,7 @@ html:not(.ready) aside { visibility: hidden; }
       <nav id="settings-nav">
         <button class="ghost" data-section="board"><span class="icon" data-icon="board"></span>Board</button>
         <button class="ghost" data-section="sync"><span class="icon" data-icon="sync"></span>Sync</button>
+        <button class="ghost" data-section="webhooks"><span class="icon" data-icon="url"></span>Webhooks</button>
         <button class="ghost" data-section="about"><span class="icon" data-icon="info"></span>About</button>
       </nav>
       <section class="settings-pane" data-section="board">
@@ -707,6 +708,11 @@ html:not(.ready) aside { visibility: hidden; }
           <button class="btn primary" type="submit" id="sync-save">Save and sync</button>
         </div>
       </form>
+      <section class="settings-pane" data-section="webhooks">
+        <h3>Webhooks</h3>
+        <p>The board posts each change to these addresses as JSON, from one computer.</p>
+        <div id="webhooks" style="display:flex;flex-direction:column;gap:12px"></div>
+      </section>
       <section class="settings-pane" data-section="about">
         <h3>About</h3>
         <div class="setting">

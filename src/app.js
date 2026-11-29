@@ -2298,6 +2298,7 @@ function showSection(section) {
   document.querySelectorAll("#settings-nav button").forEach((b) => b.classList.toggle("active", b.dataset.section === section));
   document.querySelectorAll(".settings-pane").forEach((p) => { p.hidden = p.dataset.section !== section; });
   if (section === "about") loadWhatsNew();
+  if (section === "webhooks") loadWebhooks();
 }
 
 // Fetched when first shown, so the page doesn't carry the notes on every load.
@@ -2358,6 +2359,75 @@ $('.settings-pane[data-section="board"]').append(...["Description", "Priority", 
     pane.querySelector(".setting"));
 }
 $("#settings-update").addEventListener("click", checkForUpdates);
+
+// The board's webhooks, set up on the computer with the board: the API refuses the others.
+async function loadWebhooks() {
+  const box = $("#webhooks");
+  const note = (text) => box.replaceChildren(el("p", {}, text));
+  if (state.joined) return note(tr("This computer joined a shared board: set up webhooks on the computer that shares it."));
+  let data;
+  try {
+    data = await api("GET", "/webhooks", null, "local");
+  } catch (err) {
+    const refused = err.message === "webhooks are set up on the computer with the board";
+    return note(refused ? tr("Webhooks are set up on the computer with the board.") : err.message);
+  }
+  const { webhooks, sender, this_computer: me, kinds } = data;
+  const sending = sender === null ? (webhooks.length ? null : tr("Sent from the computer where the first webhook is added"))
+    : sender === me ? tr("Sent from this computer") : tr("Sent from {0}", sender);
+  const take = sender !== null && sender !== me && el("button", { class: "btn", type: "button", onclick: async () => {
+    try { await api("POST", "/webhooks/sender", null, "local"); loadWebhooks(); } catch (err) { toast(err.message); }
+  } }, tr("Send from this computer"));
+  const call = async (method, path, body) => {
+    try { return await api(method, path, body, "local"); } catch (err) { toast(err.message); return null; }
+  };
+  const row = (w) => el("div", { class: "setting" },
+    el("span", { class: "text" }, el("b", { style: "font-weight:500;overflow-wrap:anywhere" }, w.url),
+      el("span", {}, [w.kinds.length ? w.kinds.join(", ") : tr("All events"), w.project || tr("All projects"),
+                      w.status_to && tr("only to {0}", tr(w.status_to))].filter(Boolean).join(" · "))),
+    el("button", { class: "btn", type: "button", onclick: async (e) => {
+      e.target.disabled = true;
+      try {
+        const { status } = await api("POST", `/webhooks/${w.id}/test`, null, "local");
+        toast(tr("The webhook answered HTTP {0}", status));
+      } catch (err) { toast(tr("The test failed: {0}", err.message)); }
+      e.target.disabled = false;
+    } }, tr("Test")),
+    el("span", { class: "switch" },
+      el("input", { type: "checkbox", checked: w.enabled, "aria-label": tr("Enabled"), onchange: async (e) => {
+        if (!(await call("PATCH", `/webhooks/${w.id}`, { enabled: e.target.checked }))) e.target.checked = !e.target.checked;
+      } }), el("span")),
+    el("button", { class: "ghost", type: "button", style: "width:auto;padding:6px;color:var(--muted)",
+                   title: tr("Delete webhook"), "aria-label": tr("Delete webhook"), onclick: async () => {
+      if (!(await ask(tr("Delete the webhook to {0}?", w.url), { yes: tr("Delete") }))) return;
+      if (await call("DELETE", `/webhooks/${w.id}`)) loadWebhooks();
+    } }, icon("trash")));
+  const url = el("input", { class: "field", type: "url", required: true, placeholder: "https://example.com/hook",
+                            autocomplete: "off", spellcheck: "false", "aria-label": tr("Web address") });
+  const secret = el("input", { class: "field", type: "password", autocomplete: "new-password",
+                               placeholder: tr("Secret (optional)"), "aria-label": tr("Secret (optional)") });
+  const boxes = kinds.map((k) => el("input", { type: "checkbox", value: k }));
+  const select = (label, first, values) => el("select", { class: "field", style: "width:auto", "aria-label": label },
+    el("option", { value: "" }, first), ...values.map(([v, text]) => el("option", { value: v }, text)));
+  const project = select(tr("Project"), tr("All projects"), projectsOf("local").map((p) => [p.slug, p.name || p.slug]));
+  const column = select(tr("Column"), tr("Any column"), (state.board?.statuses || []).map((st) => [st, tr(st)]));
+  const form = el("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: async (e) => {
+    e.preventDefault();
+    const hook = { url: url.value, kinds: boxes.filter((b) => b.checked).map((b) => b.value),
+                   project: project.value, status_to: column.value };
+    if (secret.value) hook.secret = secret.value;
+    if (await call("POST", "/webhooks", hook)) loadWebhooks();
+  } },
+    el("h3", {}, tr("Add a webhook")), url, secret,
+    el("p", { style: "font-size:13px" }, tr("The secret signs each body, sent as X-Fuda-Signature.")),
+    el("div", { class: "row" }, el("span", { style: "color:var(--muted);font-size:13px" }, tr("Events, none for all:")),
+      ...boxes.map((b) => el("label", { style: "display:flex;align-items:center;gap:4px;font-size:13px" }, b, b.value))),
+    el("div", { class: "row" }, project, column, el("button", { class: "btn primary", type: "submit" }, tr("Add"))));
+  box.replaceChildren(
+    ...(sending ? [el("div", { class: "row" }, el("span", { style: "color:var(--muted);font-size:13px" }, sending), take)] : []),
+    ...(webhooks.length ? webhooks.map(row) : [el("p", {}, tr("No webhooks yet."))]),
+    form);
+}
 
 async function checkUpdate() {
   try {
