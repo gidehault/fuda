@@ -105,6 +105,17 @@ n'empêchait pas deux machines synchronisées d'envoyer chacune. Curseur local
 
 ## Phase 2 : images complètes via MCP et dans les commentaires
 
+**Fait** (branche `fork/images`, PR #4). Décisions : 25 Mo max, la même constante que le web
+(`images::LIMIT`) ; `get_task` n'envoie les images en contenu MCP qu'avec `with_images: true`
+(5 au plus, les autres nommées pour `get_image`), sa sortie texte reste identique. Sauvegarde
+commune web + MCP dans `src/images.rs`, qui vérifie aussi la signature des fichiers (web
+compris). `images: [{data, mime} | {path}]` sur `add_comment` (images du commentaire),
+`create_task` et `update_task` (images de la tâche elle-même, `comment_id` nul, comme un
+collage dans le panneau). `path` refusé en HTTP ; sur un board rejoint, le `kanzo mcp` local
+lit le fichier et l'envoie à l'hôte en base64, et rapporte les images que l'hôte renvoie.
+Nouvel outil `get_image` (onze outils, liste ~4,4 Ko au lieu de ~3,9). Sync et partage : rien
+de neuf, les images restent des fichiers de `images/` que `sync` et `share` gèrent déjà.
+
 **Décisions ouvertes**
 - Taille maximale d'une image envoyée par un agent (proposition : la même que le web,
   `IMAGE_LIMIT` = 25 Mo, `src/web.rs` l.26).

@@ -10,6 +10,7 @@ Fuda is a modified version of [Kanzo](https://github.com/emanuele-em/kanzo), und
 
 ### Features
 
+- Images through MCP: `add_comment`, `create_task` and `update_task` take `images`, as base64 `data` with its `mime`, or a `path` from an agent on the same computer (refused over HTTP); `get_task` with `with_images: true` sends up to 5 of the task's images as image content, and the new `get_image` returns one. Images from agents follow the board's rules: PNG, JPEG, GIF or WebP up to 25 MB, now checked against their first bytes, pasted ones too. ([#4](https://github.com/gidehault/fuda/pull/4))
 - Webhooks: the board POSTs its events (task created, moved, updated, deleted, comment added) as signed JSON to the addresses set in Settings, filtered by event, project and target column, from one computer per board. ([#3](https://github.com/gidehault/fuda/pull/3))
 
 ### Compatibility
