@@ -26,8 +26,8 @@ pub const REPOS_HEADER: &str = "x-kanzo-repos";
 pub const IMAGES_HEADER: &str = "x-kanzo-images";
 pub const COMPUTER_HEADER: &str = "x-kanzo-computer";
 
-/// Larger than any image the board takes.
-const BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// Larger than any image the board takes, even in base64 for MCP.
+const BODY_LIMIT: usize = 40 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Net {

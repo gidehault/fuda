@@ -1,13 +1,21 @@
-//! Images pasted on the board's page. Each is checked, then saved once in `home.images()` under
-//! its content's hash, `<hash16>.<ext>`: the folder `kanzo sync` and `kanzo share` already carry.
+//! Images, from the board's page or from agents over MCP. Each is checked, then saved once in
+//! `home.images()` under its content's hash, `<hash16>.<ext>`: the folder `kanzo sync` and
+//! `kanzo share` already carry, so an image an agent sends follows the board like a pasted one.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::store::IMAGE_TYPES;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
 
-/// The largest image the board takes.
+use crate::store::{self, Error, IMAGE_TYPES};
+
+/// The largest image the board takes, pasted or from an agent.
 pub const LIMIT: usize = 25 * 1024 * 1024;
+/// An agent sends an image in base64, a third larger than the image.
+pub const MCP_BODY_LIMIT: usize = LIMIT / 3 * 4 + (1 << 20);
 
 /// The extension of an image of type `mime`, or why it is refused.
 pub fn check(mime: Option<&str>, bytes: &[u8]) -> Result<&'static str, String> {
@@ -50,6 +58,80 @@ pub fn write(dir: &Path, ext: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     Ok(path)
 }
 
+/// An image an agent attaches: `data` in base64 with its `mime`, or a `path` on its computer.
+#[derive(Deserialize)]
+pub struct Attached {
+    data: Option<String>,
+    mime: Option<String>,
+    path: Option<String>,
+}
+
+/// Saves the images an agent sent, all or none, and returns their files. Only an agent on
+/// this computer (`local`) can send a path.
+pub fn save(dir: &Path, images: Option<&[Attached]>, local: bool) -> store::Result<Vec<String>> {
+    let mut checked = Vec::new();
+    for image in images.unwrap_or_default() {
+        let (mime, bytes) = match image {
+            Attached { path: Some(path), .. } if local => read(path)?,
+            Attached { path: Some(_), .. } => {
+                return Err(Error::Invalid("Over HTTP, send images as data and mime, not path.".into()));
+            }
+            Attached { data: Some(data), mime, .. } => {
+                let data: String = data.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+                let bytes = B64.decode(data).map_err(|_| Error::Invalid("image data is not base64".into()))?;
+                (mime.clone().unwrap_or_default(), bytes)
+            }
+            _ => return Err(Error::Invalid("Each image needs data and mime, or path.".into())),
+        };
+        let ext = check(Some(&mime), &bytes).map_err(Error::Invalid)?;
+        checked.push((ext, bytes));
+    }
+    let mut files = Vec::new();
+    for (ext, bytes) in checked {
+        let path = write(dir, ext, &bytes).map_err(|e| Error::Invalid(format!("cannot save the image: {e}")))?;
+        files.push(path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default());
+    }
+    Ok(files)
+}
+
+/// A local image's type, by its extension, and its bytes.
+fn read(path: &str) -> store::Result<(String, Vec<u8>)> {
+    let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = if ext == "jpeg" { "jpg".to_string() } else { ext };
+    let Some((_, mime)) = IMAGE_TYPES.iter().find(|(e, _)| *e == ext) else {
+        return Err(Error::Invalid(format!("{path} is not a PNG, JPEG, GIF or WebP file")));
+    };
+    let unreadable = |e: io::Error| Error::Invalid(format!("cannot read {path}: {e}"));
+    if std::fs::metadata(path).map_err(unreadable)?.len() > LIMIT as u64 {
+        return Err(Error::Invalid("the image is over 25 MB".into()));
+    }
+    Ok((mime.to_string(), std::fs::read(path).map_err(unreadable)?))
+}
+
+/// On a computer that joined a shared board, the host can't read this computer's paths: the
+/// images go as data instead.
+pub fn inline_paths(args: Option<&mut Map<String, Value>>) -> Result<(), String> {
+    let Some(images) = args.and_then(|a| a.get_mut("images")).and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for image in images {
+        if let Some(path) = image.get("path").and_then(Value::as_str) {
+            let (mime, bytes) = read(path).map_err(|e| e.to_string())?;
+            *image = json!({ "data": B64.encode(bytes), "mime": mime });
+        }
+    }
+    Ok(())
+}
+
+/// What a tool adds to its reply when it saved images.
+pub fn attached(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "\n1 image attached.".into(),
+        n => format!("\n{n} images attached."),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,6 +150,21 @@ mod tests {
         assert_eq!(check(Some("image/jpeg"), PNG).unwrap_err(), "the data is not image/jpeg");
         let big = [PNG, &vec![0; LIMIT][..]].concat();
         assert_eq!(check(Some("image/png"), &big).unwrap_err(), "the image is over 25 MB");
+    }
+
+    #[test]
+    fn an_agent_image_over_the_limit_is_refused_unsaved() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = [PNG, &vec![0; LIMIT][..]].concat();
+        let image = Attached { data: Some(B64.encode(&big)), mime: Some("image/png".into()), path: None };
+        let refused = save(dir.path(), Some(&[image]), true).unwrap_err();
+        assert_eq!(refused.to_string(), "the image is over 25 MB");
+        let shot = dir.path().join("big.png");
+        std::fs::write(&shot, &big).unwrap();
+        let path = Some(shot.display().to_string());
+        let refused = save(dir.path(), Some(&[Attached { data: None, mime: None, path }]), true).unwrap_err();
+        assert_eq!(refused.to_string(), "the image is over 25 MB");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "only big.png");
     }
 
     #[test]
