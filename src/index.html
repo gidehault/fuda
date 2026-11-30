@@ -408,19 +408,39 @@ html:not([data-hide~="waiting"]) .card.waiting:not(:hover) { opacity: .6; }
 .thumb:hover .remove-image, .thumb .remove-image:focus-visible { display: grid; place-items: center; }
 .thumb .remove-image .icon svg { width: 14px; height: 14px; }
 @media (hover: none) { .thumb .remove-image { display: grid; place-items: center; } }
+.files { display: flex; flex-wrap: wrap; gap: 6px; }
+.files:empty { display: none; }
+#p-files { margin-top: 10px; }
+.composer .files { padding: 12px 12px 0; }
+.comment .files { margin-top: 6px; }
+.file { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 4px 10px; border-radius: 10px; background: var(--field); font-size: 13px; }
+.composer .file { background: var(--bg); }
+.file .label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: inherit; text-decoration: none; }
+a.label:hover .name, a.label:focus-visible .name { text-decoration: underline; }
+.file .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file .size { flex: none; color: var(--faint); font-variant-numeric: tabular-nums; }
+.file .icon svg { width: 14px; height: 14px; }
+.file.away { color: var(--faint); cursor: default; }
+.file .remove-file { margin-right: -6px; padding: 2px; border: 0; border-radius: 6px; background: none; color: var(--faint); display: grid; }
+.file .remove-file:hover { color: var(--danger); background: var(--danger-bg); }
+.attach { display: grid; place-items: center; padding: 3px; border: 0; border-radius: 6px; background: none; color: var(--faint); }
+.attach:hover, .attach:focus-visible { color: var(--text); background: var(--hover); }
+.section h3 .attach { margin-left: auto; }
+.attach .icon svg { width: 16px; height: 16px; }
 .section.dropping { background: var(--hover); border-radius: 12px; }
 .composer.dropping { background: var(--active); }
 
 .composer { position: relative; margin-top: 6px; background: var(--field); border-radius: 20px; }
 .composer textarea {
   display: block; width: 100%; min-height: 84px; max-height: 50vh; resize: none; border: 0; background: none;
-  padding: 12px 52px 12px 16px;
+  padding: 12px 88px 12px 16px;
 }
 .composer textarea::placeholder { color: var(--faint); }
 .composer .send {
   position: absolute; right: 8px; bottom: 8px; width: 32px; height: 32px; padding: 0; border: 0; border-radius: 50%;
   display: grid; place-items: center; background: var(--accent); color: var(--accent-text);
 }
+.composer .attach { position: absolute; right: 46px; bottom: 8px; width: 32px; height: 32px; padding: 0; border-radius: 50%; color: var(--muted); }
 .composer .send:disabled { opacity: .25; cursor: default; }
 .composer .send .icon svg { width: 16px; height: 16px; stroke-width: 2.2; }
 
@@ -643,17 +663,21 @@ html:not(.ready) aside { visibility: hidden; }
       <div data-prop="updated">Updated <span id="p-updated"></span></div>
     </div>
     <div class="section" data-prop="description">
-      <h3>Description</h3>
+      <h3>Description <button class="attach" type="button" id="p-attach" title="Attach a file" aria-label="Attach a file"><span class="icon" data-icon="paperclip"></span></button></h3>
       <textarea class="inline desc-input" id="p-desc" rows="1" placeholder="Add a description (Markdown)"></textarea>
       <div class="inline md desc-view" id="p-desc-view" tabindex="0" role="button" aria-label="Edit description" hidden></div>
       <div class="thumbs" id="p-images"></div>
+      <div class="files" id="p-files"></div>
+      <input type="file" id="p-file" multiple hidden>
     </div>
     <div class="section" data-prop="comments">
       <h3>Comments <span class="count" id="p-comment-count"></span></h3>
       <div id="p-comments"></div>
       <form class="composer" id="p-comment-form">
         <div class="thumbs" id="p-pending"></div>
+        <div class="files" id="p-pending-files"></div>
         <textarea id="p-comment" rows="2" placeholder="Add a comment"></textarea>
+        <button class="attach" type="button" id="p-attach-comment" title="Attach a file" aria-label="Attach a file"><span class="icon" data-icon="paperclip"></span></button>
         <button class="send" id="p-send" type="submit" title="Send (⌘↵)" aria-label="Send comment" disabled><span class="icon" data-icon="send"></span></button>
       </form>
     </div>

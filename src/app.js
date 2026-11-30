@@ -179,6 +179,8 @@ const ICONS = {
   waits: '<path d="M6 3h12M6 21h12M7 3v4l5 5 5-5V3M7 21v-4l5-5 5 5v4"/>',
   news: '<path d="M12 3l2.6 5.6 6.1.7-4.5 4.2 1.2 6-5.4-3-5.4 3 1.2-6-4.5-4.2 6.1-.7z"/>',
   comment: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  paperclip: '<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
   share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
 };
 
@@ -1375,6 +1377,7 @@ async function openTask(id) {
   document.querySelector(`.card[data-id="${id}"]`)?.classList.add("open");
   $("#p-comment").value = drafts.get(id) || "";
   pending = [];
+  pendingFiles = [];
   renderPending();
   fit($("#p-comment"));
   updateHash();
@@ -1414,7 +1417,7 @@ async function refreshTask() {
   // Another task may have taken the panel meanwhile.
   if (state.task !== id) return;
   // A board on an older version sends neither list.
-  const { task, comments, images, waits_on = [], blocks = [] } = data;
+  const { task, comments, images, waits_on = [], blocks = [], files = [] } = data;
   panelTask = task;
   panelWaits = waits_on.map(key).join(", ");
   $("#p-key").textContent = key(task);
@@ -1442,16 +1445,22 @@ async function refreshTask() {
     thumb(i.file, async () => {
       try { await api("DELETE", `/images/${i.id}`); refreshTask(); } catch (err) { toast(err.message); }
     })));
+  $("#p-files").replaceChildren(...files.filter((f) => f.comment_id === null).map((f) =>
+    fileChip(f, async () => {
+      try { await api("DELETE", `/files/${f.id}`); refreshTask(); } catch (err) { toast(err.message); }
+    })));
   $("#p-comments").replaceChildren(...comments.map((c) => {
     const body = el("div", { class: "md" });
     body.innerHTML = markdown(c.body);
     const attached = images.filter((i) => i.comment_id === c.id);
+    const its = files.filter((f) => f.comment_id === c.id);
     return el("div", { class: "comment" },
       el("div", { class: "who" }, el("b", {}, c.author), " · ", timeEl(c.created_at),
         el("button", { class: "remove", title: tr("Delete comment"), "aria-label": tr("Delete comment"),
                        onclick: () => deleteComment(c) }, icon("trash"))),
       c.body ? body : null,
-      attached.length ? el("div", { class: "thumbs" }, attached.map((i) => thumb(i.file))) : null);
+      attached.length ? el("div", { class: "thumbs" }, attached.map((i) => thumb(i.file))) : null,
+      its.length ? el("div", { class: "files" }, its.map((f) => fileChip(f))) : null);
   }));
 }
 
@@ -1635,12 +1644,16 @@ $("#p-priority").addEventListener("change", (e) => patchTask({ priority: e.targe
 $("#p-human").addEventListener("change", (e) => patchTask({ human: e.target.checked }));
 
 let pending = [];
+// Files other than images, uploaded and waiting for the comment: {file, name, size}.
+let pendingFiles = [];
 
-function imagesIn(transfer) {
+function filesIn(transfer) {
   if (!transfer) return [];
   const fromItems = transfer.items ? [...transfer.items].filter((i) => i.kind === "file").map((i) => i.getAsFile()) : [];
-  return (fromItems.length ? fromItems : [...(transfer.files || [])]).filter((f) => f && f.type.startsWith("image/"));
+  return (fromItems.length ? fromItems : [...(transfer.files || [])]).filter(Boolean);
 }
+
+const isImage = (f) => f.type.startsWith("image/");
 
 async function uploadImage(image) {
   return (await api("POST", "/images", image)).file;
@@ -1664,6 +1677,64 @@ async function attachImages(images, toComment) {
   } catch (err) { toast(err.message); }
 }
 
+// The server checks the name's extension against the content and keeps the name.
+async function uploadFile(f) {
+  const res = await fetch(base() + "/api/files", {
+    method: "POST",
+    headers: { "Content-Type": f.type || "application/octet-stream", "X-File-Name": encodeURIComponent(f.name) },
+    body: f,
+  });
+  noticeVersion(res.headers.get("x-kanzo-version"));
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+
+async function attachFiles(list, toComment) {
+  if (!panelTask) return;
+  const task = panelTask.id;
+  try {
+    for (const f of list) {
+      const up = await uploadFile(f);
+      if (toComment) {
+        pendingFiles.push(up);
+        renderPending();
+      } else {
+        await api("POST", `/tasks/${task}/files`, { file: up.file, name: up.name });
+        if (fresh === task) fresh = null;
+      }
+    }
+    if (!toComment) refreshTask();
+  } catch (err) { toast(err.message); }
+}
+
+// Images keep their own way, and show as images; anything else becomes a file.
+function attachAll(list, toComment) {
+  const images = list.filter(isImage), others = list.filter((f) => !isImage(f));
+  if (images.length) attachImages(images, toComment);
+  if (others.length) attachFiles(others, toComment);
+}
+
+function fileSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// Bigger files stay out of sync, on the computer they were attached on.
+const SYNC_LIMIT = 5 * 1024 * 1024;
+
+// A file attached here, or one still waiting for its comment (no id yet). The name is the
+// uploader's: text only.
+function fileChip(f, onRemove) {
+  const away = f.here === false;
+  const label = [icon("file"), el("span", { class: "name" }, f.name), el("span", { class: "size" }, fileSize(f.size))];
+  const why = away ? [tr("Not on this computer"), f.size > SYNC_LIMIT ? tr("Over 5 MB: stays on {0}", f.computer) : null].filter(Boolean).join("\n") : f.name;
+  return el("div", { class: "file" + (away ? " away" : ""), title: why },
+    f.id && !away ? el("a", { class: "label", href: `${base()}/files/${f.id}`, download: f.name }, label) : el("span", { class: "label" }, label),
+    onRemove ? el("button", { type: "button", class: "remove-file", title: tr("Remove file"), "aria-label": tr("Remove file"), onclick: onRemove }, icon("close")) : null);
+}
+
 function thumb(file, onRemove) {
   return el("div", { class: "thumb" },
     el("a", { href: `${base()}/images/${file}`, target: "_blank", rel: "noopener" }, el("img", { src: `${base()}/images/${file}`, alt: tr("Attached image") })),
@@ -1672,15 +1743,16 @@ function thumb(file, onRemove) {
 
 function renderPending() {
   $("#p-pending").replaceChildren(...pending.map((file, i) => thumb(file, () => { pending.splice(i, 1); renderPending(); })));
-  $("#p-send").disabled = !$("#p-comment").value.trim() && !pending.length;
+  $("#p-pending-files").replaceChildren(...pendingFiles.map((f, i) => fileChip(f, () => { pendingFiles.splice(i, 1); renderPending(); })));
+  $("#p-send").disabled = !$("#p-comment").value.trim() && !pending.length && !pendingFiles.length;
 }
 
 for (const field of [$("#p-title"), $("#p-desc"), $("#p-comment")]) {
   field.addEventListener("paste", (e) => {
-    const images = imagesIn(e.clipboardData);
-    if (!images.length) return;
+    const files = filesIn(e.clipboardData);
+    if (!files.length) return;
     e.preventDefault();
-    attachImages(images, field.id === "p-comment");
+    attachAll(files, field.id === "p-comment");
   });
 }
 for (const [zone, toComment] of [[$("#p-desc").closest(".section"), false], [$("#p-comment-form"), true]]) {
@@ -1692,12 +1764,21 @@ for (const [zone, toComment] of [[$("#p-desc").closest(".section"), false], [$("
   zone.addEventListener("dragleave", (e) => { if (!zone.contains(e.relatedTarget)) zone.classList.remove("dropping"); });
   zone.addEventListener("drop", (e) => {
     zone.classList.remove("dropping");
-    const images = imagesIn(e.dataTransfer);
-    if (!images.length) return;
+    const files = filesIn(e.dataTransfer);
+    if (!files.length) return;
     e.preventDefault();
-    attachImages(images, toComment);
+    attachAll(files, toComment);
   });
 }
+let pickingFor = false;
+for (const [button, toComment] of [[$("#p-attach"), false], [$("#p-attach-comment"), true]]) {
+  button.addEventListener("click", () => { pickingFor = toComment; $("#p-file").click(); });
+}
+$("#p-file").addEventListener("change", (e) => {
+  const files = [...e.target.files];
+  e.target.value = "";
+  if (files.length) attachAll(files, pickingFor);
+});
 
 const cleanTags = (text) => [...new Set(text.split(",").map((t) => t.trim().replace(/\s+/g, " ").toLowerCase()).filter(Boolean))];
 $("#p-tags").addEventListener("keydown", (e) => {
@@ -1790,13 +1871,15 @@ $("#p-waits").addEventListener("blur", (e) => {
 $("#p-comment-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = $("#p-comment").value.trim();
-  if ((!body && !pending.length) || !panelTask) return;
+  if ((!body && !pending.length && !pendingFiles.length) || !panelTask) return;
   try {
-    await api("POST", `/tasks/${panelTask.id}/comments`, { body, images: pending });
+    const files = pendingFiles.map((f) => ({ file: f.file, name: f.name }));
+    await api("POST", `/tasks/${panelTask.id}/comments`, { body, images: pending, files });
     if (fresh === panelTask.id) fresh = null;
     drafts.delete(panelTask.id);
     $("#p-comment").value = "";
     pending = [];
+    pendingFiles = [];
     renderPending();
     fit($("#p-comment"));
     await refreshTask();
@@ -1805,7 +1888,7 @@ $("#p-comment-form").addEventListener("submit", async (e) => {
 });
 $("#p-comment").addEventListener("input", (e) => {
   if (e.target.value) drafts.set(state.task, e.target.value); else drafts.delete(state.task);
-  $("#p-send").disabled = !e.target.value.trim() && !pending.length;
+  $("#p-send").disabled = !e.target.value.trim() && !pending.length && !pendingFiles.length;
   fit(e.target);
 });
 $("#p-comment").addEventListener("keydown", (e) => {
