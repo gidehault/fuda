@@ -214,6 +214,29 @@ gestionnaire `paste`).
 
 ## Phase 4 : colonnes personnalisées
 
+**Fait** (branche `fork/columns`, PR #6). Décisions : colonnes **globales au board** ; limites
+WIP **indicatives** (l'en-tête affiche `total/limite` sur tout le board, en rouge au-delà, rien
+n'est bloqué) ; supprimer une colonne non vide **déplace** ses tâches, de tous les projets, en
+fin d'une colonne choisie (refus sans cible), et désactive les webhooks dont `status_to` la
+visait ; compatibilité amont **documentée** seulement (CHANGELOG : un board avec des tâches dans
+une colonne ajoutée ne s'affiche plus correctement dans Kanzo amont). Table `fuda_columns(key,
+label, position, color, wip)` qui porte les colonnes ajoutées et les réglages des colonnes de
+base ; trigger d'intégrité qui refuse une tâche dans une colonne inconnue.
+**Simplification par rapport à la conception ci-dessous : rôles fixes sur les clés de base au
+lieu de rôles réassignables.** `todo`, `doing`, `review` et `done` (et `backlog`, toujours
+optionnel) gardent leur clé, leur place et leur rôle pour toujours : on peut les renommer, les
+colorer et leur mettre un WIP, pas les supprimer ni les déplacer. Les colonnes ajoutées n'ont
+aucun rôle, se placent entre `todo` et `done` et sont supprimables. Pourquoi : le code n'a
+que peu de rôles en dur (création et `next_task` sur `todo`/`doing`, escalade sur `review`,
+dépendances et pagination sur `done`), et les instructions et descriptions d'outils MCP citent
+ces clés : des rôles réassignables auraient demandé de toucher tous ces points et de générer
+les instructions, pour un besoin (« QA », « Bloqué », renommer « doing ») que les colonnes
+ajoutées et les labels couvrent déjà. Ainsi `tasks.status` contient toujours une clé, aucune
+tâche n'est réécrite, et les instructions MCP restent identiques ; seule `list_projects` ajoute
+une ligne `Columns:` quand des colonnes ont été ajoutées. Clé d'une colonne ajoutée : slug
+immuable du label à la création. Limite connue : l'export n'inclut ni labels, ni couleurs, ni
+WIP.
+
 **Contexte important.** L'amont a déjà refusé cette fonctionnalité : la PR #3
 (`configurable-columns`, Edward Niewold) rendait colonnes et rôles configurables via
 `config.toml`. Le mainteneur l'a remplacée par des colonnes fixes avec un backlog optionnel
