@@ -268,8 +268,8 @@ pub fn attached(n: usize) -> String {
 }
 
 /// On a computer that joined a shared board, the host can't read this computer's paths: the
-/// files go as data instead.
-pub fn inline_paths(args: Option<&mut Map<String, Value>>) -> Result<(), String> {
+/// files go as data instead. `used` counts the bytes read so far in this call, images too.
+pub fn inline_paths(args: Option<&mut Map<String, Value>>, used: &mut usize) -> Result<(), String> {
     let Some(files) = args.and_then(|a| a.get_mut("files")).and_then(Value::as_array_mut) else {
         return Ok(());
     };
@@ -277,6 +277,7 @@ pub fn inline_paths(args: Option<&mut Map<String, Value>>) -> Result<(), String>
         if let Some(path) = file.get("path").and_then(Value::as_str) {
             let (name, bytes) = read_path(path).map_err(|e| e.to_string())?;
             check(&name, &bytes)?;
+            images::count(used, bytes.len())?;
             *file = json!({ "data": B64.encode(bytes), "name": name });
         }
     }
@@ -361,6 +362,25 @@ fn size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joined_call_reads_at_most_100_mb_of_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.txt");
+        fs::write(&path, vec![b'a'; 21 << 20]).unwrap();
+        let path = path.to_str().unwrap();
+        let mut args = json!({ "files": [{ "path": path }, { "path": path }, { "path": path }, { "path": path }] });
+        let mut used = 0;
+        inline_paths(args.as_object_mut(), &mut used).unwrap();
+        assert_eq!(args["files"][3]["name"], "big.txt");
+        let mut args = json!({ "files": [{ "path": path }, { "path": path }, { "path": path }, { "path": path }, { "path": path }] });
+        let mut used = 0;
+        assert_eq!(
+            inline_paths(args.as_object_mut(), &mut used).unwrap_err(),
+            "the images and files are over 100 MB in all"
+        );
+        assert!(args["files"][4].get("data").is_none(), "the fifth never goes as data");
+    }
 
     #[test]
     fn checks_type_signature_and_size() {

@@ -779,8 +779,9 @@ impl ServerHandler for Kanzo {
             let mut args = request.arguments;
             // Reads files, like the store work tools do on blocking threads.
             let inlined = tokio::task::spawn_blocking(move || {
-                images::inline_paths(args.as_mut())?;
-                attachments::inline_paths(args.as_mut()).map(|()| args)
+                let mut used = 0;
+                images::inline_paths(args.as_mut(), &mut used)?;
+                attachments::inline_paths(args.as_mut(), &mut used).map(|()| args)
             });
             let args = match inlined.await.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
                 Ok(args) => args,

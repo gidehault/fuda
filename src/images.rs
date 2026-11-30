@@ -147,18 +147,25 @@ fn read(path: &str) -> store::Result<(String, Vec<u8>)> {
 }
 
 /// On a computer that joined a shared board, the host can't read this computer's paths: the
-/// images go as data instead.
-pub fn inline_paths(args: Option<&mut Map<String, Value>>) -> Result<(), String> {
+/// images go as data instead. `used` counts the bytes read so far in this call, at most `CALL_LIMIT`.
+pub fn inline_paths(args: Option<&mut Map<String, Value>>, used: &mut usize) -> Result<(), String> {
     let Some(images) = args.and_then(|a| a.get_mut("images")).and_then(Value::as_array_mut) else {
         return Ok(());
     };
     for image in images {
         if let Some(path) = image.get("path").and_then(Value::as_str) {
             let (mime, bytes) = read(path).map_err(|e| e.to_string())?;
+            count(used, bytes.len())?;
             *image = json!({ "data": B64.encode(bytes), "mime": mime });
         }
     }
     Ok(())
+}
+
+/// Adds `n` bytes to a call's `used`, refused past `CALL_LIMIT` before more is read.
+pub fn count(used: &mut usize, n: usize) -> Result<(), String> {
+    *used += n;
+    if *used > CALL_LIMIT { Err("the images and files are over 100 MB in all".into()) } else { Ok(()) }
 }
 
 /// One saved image as MCP content. `file` may be its whole path, as `get_task` shows it.
