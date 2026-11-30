@@ -140,7 +140,9 @@ pub fn sync(home: &Home, keep: Option<Keep>, prompt: bool) -> Result<String> {
         let (share, push) = (format!(":(exclude){}", crate::share::FILE), format!(":(exclude){}*", crate::push::FILE));
         // webhooks.json and its temporary copy: where this computer got to in sending webhooks.
         let hooks = format!(":(exclude){}*", crate::webhooks::FILE);
-        git(&["add", "--all", "--", ".", ":(exclude)config.toml", &share, &push, &hooks])?;
+        // Attached files one by one: those over 5 MB stay on this computer.
+        git(&["add", "--all", "--", ".", ":(exclude)config.toml", &share, &push, &hooks, ":(exclude)files"])?;
+        crate::attachments::stage(home, git)?;
         if lock.is_some() { String::new() } else { format!("\n{NO_LOCKS}") }
     };
     if !git_ok(&["diff", "--cached", "--quiet"]) {
@@ -378,6 +380,42 @@ mod tests {
         assert_eq!(laptop.store().unwrap().list_projects().unwrap()[0].slug, "pi");
         assert!(Home::open(laptop.dir.clone()).unwrap().config.listen.is_loopback());
         assert!(!git(&pi.dir, false, &["ls-files"]).unwrap().contains("config.toml"));
+    }
+
+    #[test]
+    fn small_files_follow_the_board_and_big_ones_stay() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (pi, laptop) = two_machines(tmp.path());
+        let save = |home: &Home, bytes: &[u8]| {
+            let path = crate::attachments::write(&home.files(), "txt", bytes).unwrap();
+            path.file_name().unwrap().to_str().unwrap().to_string()
+        };
+        let limit = crate::attachments::SYNC_LIMIT as usize;
+        let small = save(&pi, &vec![b'a'; limit]);
+        let big = save(&pi, &vec![b'b'; limit + 1]);
+        // Left by a write that failed halfway.
+        std::fs::write(pi.files().join("0123456789abcdef.part"), "x").unwrap();
+        pi.store().unwrap().create_project("pi", "", None).unwrap();
+        sync(&pi, None, false).unwrap();
+        sync(&laptop, None, false).unwrap();
+
+        assert_eq!(std::fs::read(laptop.files().join(&small)).unwrap().len(), limit);
+        assert!(!laptop.files().join(&big).exists());
+        assert_eq!(git(&pi.dir, false, &["ls-files", "--", "files"]).unwrap(), format!("files/{small}"));
+        assert!(pi.files().join(&big).exists(), "kept here");
+
+        // Deleted here, deleted there; grown past the limit, left out but kept here.
+        let grown = save(&pi, b"grows");
+        sync(&pi, None, false).unwrap();
+        sync(&laptop, None, false).unwrap();
+        assert!(laptop.files().join(&grown).exists());
+        std::fs::remove_file(pi.files().join(&small)).unwrap();
+        std::fs::write(pi.files().join(&grown), vec![b'c'; limit + 1]).unwrap();
+        sync(&pi, None, false).unwrap();
+        sync(&laptop, None, false).unwrap();
+        assert!(!laptop.files().join(&small).exists() && !laptop.files().join(&grown).exists());
+        assert!(pi.files().join(&grown).exists());
+        assert_eq!(git(&pi.dir, false, &["ls-files", "--", "files"]).unwrap(), "");
     }
 
     /// What sync did up to 0.3.1: commit everything but network, config.toml too, then pull or push.

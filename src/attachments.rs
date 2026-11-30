@@ -19,7 +19,6 @@ use crate::store::{self, Attachment, Error, NewFile, Store};
 /// The largest file the board takes.
 pub const LIMIT: usize = 25 * 1024 * 1024;
 /// Bigger files stay on the computer that saved them: `fuda sync` leaves them out.
-#[allow(dead_code)] // Until fuda sync uses it.
 pub const SYNC_LIMIT: u64 = 5 * 1024 * 1024;
 /// The longest name kept, in characters.
 const NAME_LIMIT: usize = 200;
@@ -162,6 +161,34 @@ pub fn saved(home: &Home, file: &str, name: &str) -> store::Result<NewFile> {
 pub fn remove_unused(dir: &Path, store: &Store, files: Vec<String>) -> store::Result<()> {
     for file in store.unused_attachments(files)? {
         let _ = fs::remove_file(dir.join(file));
+    }
+    Ok(())
+}
+
+/// Stages `files/` for `fuda sync`, which leaves it out of its own `git add`: each file saved
+/// here up to `SYNC_LIMIT`, and out of the board the tracked files deleted here or too big. A
+/// file saved after the listing waits for the next sync. `git` runs git in the board's folder.
+pub fn stage(home: &Home, git: impl Fn(&[&str]) -> anyhow::Result<String>) -> anyhow::Result<()> {
+    let dir = home.files();
+    let small = |file: &str| valid_file(file) && size_here(&dir, file).is_some_and(|size| size <= SYNC_LIMIT);
+    let tracked = git(&["ls-files", "--", "files"])?;
+    let gone: Vec<&str> = tracked.lines().filter(|path| !path.strip_prefix("files/").is_some_and(small)).collect();
+    let mut saved = Vec::new();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if small(&name) {
+                saved.push(format!("files/{name}"));
+            }
+        }
+    }
+    // In chunks, so a board with many files stays under the command line's limit.
+    for chunk in gone.chunks(200) {
+        git(&[&["rm", "--cached", "--quiet", "--ignore-unmatch", "--"], chunk].concat())?;
+    }
+    for chunk in saved.chunks(200) {
+        let paths: Vec<&str> = chunk.iter().map(String::as_str).collect();
+        git(&[&["add", "--"], &paths[..]].concat())?;
     }
     Ok(())
 }
