@@ -171,22 +171,25 @@ pub fn remove_unused(dir: &Path, store: &Store, files: Vec<String>) -> store::Re
 }
 
 /// Stages `files/` for `fuda sync`, which leaves it out of its own `git add`: each file saved
-/// here up to `SYNC_LIMIT`, and out of the board the tracked files deleted here or too big. A
-/// file saved after the listing waits for the next sync. `git` runs git in the board's folder.
+/// here up to `SYNC_LIMIT` that an attachment uses, and out of the board the tracked files
+/// deleted here, too big or used by none, like an upload never attached. A file saved after the
+/// listing waits for the next sync. `git` runs git in the board's folder.
 pub fn stage(home: &Home, git: impl Fn(&[&str]) -> anyhow::Result<String>) -> anyhow::Result<()> {
     let dir = home.files();
     let small = |file: &str| valid_file(file) && size_here(&dir, file).is_some_and(|size| size <= SYNC_LIMIT);
-    let tracked = git(&["ls-files", "--", "files"])?;
-    let gone: Vec<&str> = tracked.lines().filter(|path| !path.strip_prefix("files/").is_some_and(small)).collect();
-    let mut saved = Vec::new();
+    let mut here = Vec::new();
     if let Ok(entries) = fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             if small(&name) {
-                saved.push(format!("files/{name}"));
+                here.push(name);
             }
         }
     }
+    let unused = Store::open(&home.db_path(), None)?.unused_attachments(here.clone())?;
+    let saved: Vec<String> = here.into_iter().filter(|f| !unused.contains(f)).map(|f| format!("files/{f}")).collect();
+    let tracked = git(&["ls-files", "--", "files"])?;
+    let gone: Vec<&str> = tracked.lines().filter(|path| !saved.iter().any(|s| s == path)).collect();
     // In chunks, so a board with many files stays under the command line's limit.
     for chunk in gone.chunks(200) {
         git(&[&["rm", "--cached", "--quiet", "--ignore-unmatch", "--"], chunk].concat())?;

@@ -386,21 +386,30 @@ mod tests {
     fn small_files_follow_the_board_and_big_ones_stay() {
         let tmp = tempfile::tempdir().unwrap();
         let (pi, laptop) = two_machines(tmp.path());
-        let save = |home: &Home, bytes: &[u8]| {
+        let project = pi.store().unwrap().create_project("pi", "", None).unwrap();
+        let task = pi.store().unwrap().create_task(project.id, "t", "").unwrap();
+        let upload = |home: &Home, bytes: &[u8]| {
             let path = crate::attachments::write(&home.files(), "txt", bytes).unwrap();
             path.file_name().unwrap().to_str().unwrap().to_string()
+        };
+        let save = |home: &Home, bytes: &[u8]| {
+            let file = upload(home, bytes);
+            let new = crate::attachments::saved(home, &file, "n.txt").unwrap();
+            home.store().unwrap().add_attachment(task.id, None, &new).unwrap();
+            file
         };
         let limit = crate::attachments::SYNC_LIMIT as usize;
         let small = save(&pi, &vec![b'a'; limit]);
         let big = save(&pi, &vec![b'b'; limit + 1]);
+        // Uploaded but never attached.
+        let loose = upload(&pi, b"loose");
         // Left by a write that failed halfway.
         std::fs::write(pi.files().join("0123456789abcdef.part"), "x").unwrap();
-        pi.store().unwrap().create_project("pi", "", None).unwrap();
         sync(&pi, None, false).unwrap();
         sync(&laptop, None, false).unwrap();
 
         assert_eq!(std::fs::read(laptop.files().join(&small)).unwrap().len(), limit);
-        assert!(!laptop.files().join(&big).exists());
+        assert!(!laptop.files().join(&big).exists() && !laptop.files().join(&loose).exists());
         assert_eq!(git(&pi.dir, false, &["ls-files", "--", "files"]).unwrap(), format!("files/{small}"));
         assert!(pi.files().join(&big).exists(), "kept here");
 
