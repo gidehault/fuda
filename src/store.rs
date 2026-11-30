@@ -171,7 +171,7 @@ impl std::error::Error for Error {
 
 impl From<rusqlite::Error> for Error {
     fn from(e: rusqlite::Error) -> Self {
-        Error::Db(e)
+        fork::refusal(&e).map_or(Error::Db(e), Error::Invalid)
     }
 }
 
@@ -358,6 +358,7 @@ impl Store {
             .query_row("SELECT value FROM meta WHERE key = 'backlog'", [], |r| r.get::<_, String>(0))
             .is_ok_and(|v| v == "1");
         let statuses = backlog.then_some(BACKLOG).into_iter().chain(STATUSES).map(String::from).collect();
+        let statuses = fork::with_columns(&conn, statuses);
         Ok(Self { conn, statuses, _lock: lock })
     }
 

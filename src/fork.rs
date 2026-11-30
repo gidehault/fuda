@@ -11,7 +11,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-use super::{Comment, Error, ImagesOf, Result, Store, check_image, clean_author};
+use super::{BACKLOG, Comment, Error, ImagesOf, Result, STATUSES, Store, check_image, clean_author};
 
 /// Append-only, like `MIGRATIONS`: never edit one after release.
 pub const FORK_MIGRATIONS: &[&str] = &[
@@ -49,7 +49,40 @@ pub const FORK_MIGRATIONS: &[&str] = &[
      CREATE TRIGGER fuda_attachments_insert AFTER INSERT ON fuda_attachments BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
      CREATE TRIGGER fuda_attachments_update AFTER UPDATE ON fuda_attachments BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
      CREATE TRIGGER fuda_attachments_delete AFTER DELETE ON fuda_attachments BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;",
+    // The columns added to the board, and the label, color and WIP limit of any column; a
+    // board's own column (backlog, todo, doing, review, done) gets a row once one is set.
+    // `position` places an added column among the board's own (see `COLUMN_STEP`).
+    // A task can only go to a column that exists, even written by hand or while its column
+    // is being deleted; a task already elsewhere, from an old Kanzo, is left alone.
+    "CREATE TABLE fuda_columns (
+         key      TEXT PRIMARY KEY,
+         label    TEXT,
+         position INTEGER NOT NULL,
+         color    TEXT,
+         wip      INTEGER
+     );
+     CREATE TRIGGER fuda_columns_insert AFTER INSERT ON fuda_columns BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
+     CREATE TRIGGER fuda_columns_update AFTER UPDATE ON fuda_columns BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
+     CREATE TRIGGER fuda_columns_delete AFTER DELETE ON fuda_columns BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
+     CREATE TRIGGER fuda_tasks_status_insert BEFORE INSERT ON tasks
+     WHEN new.status NOT IN ('backlog', 'todo', 'doing', 'review', 'done')
+         AND NOT EXISTS (SELECT 1 FROM fuda_columns WHERE key = new.status) BEGIN
+         SELECT RAISE(ABORT, 'fuda: no such column; reload the board');
+     END;
+     CREATE TRIGGER fuda_tasks_status_update BEFORE UPDATE OF status ON tasks
+     WHEN new.status IS NOT old.status AND new.status NOT IN ('backlog', 'todo', 'doing', 'review', 'done')
+         AND NOT EXISTS (SELECT 1 FROM fuda_columns WHERE key = new.status) BEGIN
+         SELECT RAISE(ABORT, 'fuda: no such column; reload the board');
+     END;",
 ];
+
+/// What a fork trigger refused, as `RAISE` words it after `fuda: `, for `Error::Invalid`.
+pub(super) fn refusal(e: &rusqlite::Error) -> Option<String> {
+    match e {
+        rusqlite::Error::SqliteFailure(_, Some(m)) => m.strip_prefix("fuda: ").map(String::from),
+        _ => None,
+    }
+}
 
 fn fork_version(c: &Connection) -> rusqlite::Result<Option<usize>> {
     Ok(c.query_row("SELECT value FROM meta WHERE key = 'fork_version'", [], |r| r.get::<_, String>(0))
@@ -538,9 +571,39 @@ impl Store {
     }
 }
 
+/// Where the board's own columns sit; added ones go between them, `position` apart by one.
+const COLUMN_STEP: i64 = 1000;
+
+/// The place of one of the board's own columns: backlog, then todo, doing, review and done.
+fn own_position(key: &str) -> Option<i64> {
+    if key == BACKLOG {
+        return Some(0);
+    }
+    STATUSES.iter().position(|s| *s == key).map(|i| (i as i64 + 1) * COLUMN_STEP)
+}
+
+/// `statuses`, the board's own columns, with the added ones in their places, for `Store::open`.
+/// Before the fork's migrations there is no `fuda_columns`, and nothing to add.
+pub(super) fn with_columns(c: &Connection, mut statuses: Vec<String>) -> Vec<String> {
+    let added: Vec<(String, i64)> = c
+        .prepare(
+            "SELECT key, position FROM fuda_columns
+             WHERE key NOT IN ('backlog', 'todo', 'doing', 'review', 'done') ORDER BY position, key",
+        )
+        .and_then(|mut stmt| stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default();
+    for (key, position) in added {
+        // Never before todo nor after done, whatever the row says.
+        let position = position.clamp(COLUMN_STEP + 1, STATUSES.len() as i64 * COLUMN_STEP - 1);
+        let at = statuses.iter().position(|s| own_position(s).is_some_and(|p| p > position));
+        statuses.insert(at.unwrap_or(statuses.len()), key);
+    }
+    statuses
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::MIGRATIONS;
+    use super::super::{MIGRATIONS, TaskPatch};
     use super::*;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -593,7 +656,8 @@ mod tests {
             .unwrap();
             c.execute_batch(
                 "INSERT INTO projects (slug, name) VALUES ('api', 'api');
-                 INSERT INTO tasks (project_id, title, status, position) VALUES (1, 'kept', 'todo', 1);",
+                 INSERT INTO tasks (project_id, title, status, position) VALUES (1, 'kept', 'todo', 1);
+                 INSERT INTO tasks (project_id, title, status, position) VALUES (1, 'old column', 'qa', 1);",
             )
             .unwrap();
         }
@@ -602,6 +666,10 @@ mod tests {
         assert_eq!(meta(&s, "fork_version"), Some(FORK_MIGRATIONS.len().to_string()));
         assert_eq!(meta(&s, "schema_version"), Some(MIGRATIONS.len().to_string()));
         assert_eq!(s.find_task("api#1").unwrap().title, "kept");
+        let s = Store::open(&path, None).unwrap();
+        assert_eq!(s.statuses(), STATUSES, "no column added");
+        let old = s.update_task(2, TaskPatch { title: Some("renamed".into()), ..Default::default() }).unwrap();
+        assert_eq!((old.title.as_str(), old.status.as_str()), ("renamed", "qa"), "a task in an old column stays");
         s.add_webhook(hook("https://example.com/hook"), "mac").unwrap();
     }
 
@@ -610,7 +678,9 @@ mod tests {
         let (_dir, s) = store();
         s.conn
             .execute_batch(&format!(
-                "DROP TABLE fuda_webhooks; DROP TABLE fuda_attachments; DELETE FROM meta WHERE key = 'fork_version';
+                "DROP TABLE fuda_webhooks; DROP TABLE fuda_attachments; DROP TABLE fuda_columns;
+                 DROP TRIGGER fuda_tasks_status_insert; DROP TRIGGER fuda_tasks_status_update;
+                 DELETE FROM meta WHERE key = 'fork_version';
                  UPDATE meta SET value = '{}' WHERE key = 'schema_version';",
                 MIGRATIONS.len() + 1
             ))
@@ -858,5 +928,30 @@ mod tests {
         let mut unused = s.unused_attachments(files).unwrap();
         unused.sort();
         assert_eq!(unused, ["0123456789abcdef.pdf", "fedcba9876543210.zip"]);
+    }
+
+    fn reopen(dir: &tempfile::TempDir) -> Store {
+        Store::open(&dir.path().join("kanzo.db"), None).unwrap()
+    }
+
+    #[test]
+    fn added_columns_open_in_their_places_and_tasks_only_go_to_columns_that_exist() {
+        let (dir, s) = store();
+        s.conn
+            .execute_batch(
+                "INSERT INTO fuda_columns (key, label, position) VALUES ('qa', 'QA', 3001), ('spec', 'Spec', 1001),
+                 ('doing', 'En cours', 2000), ('stray', 'Stray', 9999)",
+            )
+            .unwrap();
+        assert_eq!(reopen(&dir).statuses(), ["todo", "spec", "doing", "review", "qa", "stray", "done"]);
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "t", "").unwrap();
+        let sql = "INSERT INTO tasks (project_id, title, status, position) VALUES (?1, 'x', 'nope', 1)";
+        let err = Error::from(s.conn.execute(sql, [p.id]).unwrap_err());
+        assert!(matches!(&err, Error::Invalid(m) if m == "no such column; reload the board"), "{err}");
+        let update = s.conn.execute("UPDATE tasks SET status = 'nope' WHERE id = ?1", [t.id]);
+        assert!(update.unwrap_err().to_string().contains("no such column"));
+        s.conn.execute("UPDATE tasks SET status = 'qa' WHERE id = ?1", [t.id]).unwrap();
+        s.conn.execute("UPDATE tasks SET title = 'kept' WHERE id = ?1", [t.id]).unwrap();
     }
 }
