@@ -26,8 +26,15 @@ pub const REPOS_HEADER: &str = "x-kanzo-repos";
 pub const IMAGES_HEADER: &str = "x-kanzo-images";
 pub const COMPUTER_HEADER: &str = "x-kanzo-computer";
 
-/// Larger than any image the board takes, even in base64 for MCP.
+/// Larger than any image or file the board takes, even in base64 for MCP.
 const BODY_LIMIT: usize = 40 * 1024 * 1024;
+// A file at the limit fits: uploaded raw from the page, or in base64 in an MCP call, with
+// room for the rest of the call, which the host takes.
+const _: () = {
+    let base64 = crate::attachments::LIMIT.div_ceil(3) * 4;
+    assert!(crate::attachments::LIMIT < BODY_LIMIT && base64 + 64 * 1024 < crate::images::MCP_BODY_LIMIT);
+    assert!(crate::images::MCP_BODY_LIMIT < BODY_LIMIT);
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Net {
@@ -410,8 +417,9 @@ impl Upstream {
             result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>();
         let text = text.join("\n");
         self.fetch_images(&text).await;
-        // Images the host sends as content, like get_task's with_images.
-        let content = result["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "image");
+        // Images and files the host sends as content, like get_task's with_images and get_attachment.
+        let content = result["content"].as_array().into_iter().flatten();
+        let content = content.filter(|c| c["type"] == "image" || c["type"] == "resource");
         let images = content.filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
         if result["isError"] == true { Err(text) } else { Ok((text, images)) }
     }

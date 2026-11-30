@@ -22,6 +22,8 @@ use crate::share::{self, Change, Net};
 use crate::store::{self, Error, ImagesOf, Store, TaskPatch};
 use crate::{sync, update};
 
+#[path = "attachments_web.rs"]
+mod attachments_web;
 #[path = "webhooks_web.rs"]
 mod webhooks_web;
 
@@ -244,6 +246,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .route("/remote/{*path}", any(remote))
         .merge(board)
         .merge(notifications)
+        .merge(attachments_web::routes())
         .merge(webhooks_web::routes())
         .merge(agents)
         .layer(Extension(guard.clone()))
@@ -460,7 +463,10 @@ async fn protect(State(guard): State<Arc<Guard>>, req: Request, next: Next) -> R
         (StatusCode::FORBIDDEN, "fuda does not answer requests from other sites").into_response()
     };
     let headers = res.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    // A downloaded file keeps its sandbox; any other policy, even a shared board's, is replaced.
+    if headers.get(header::CONTENT_SECURITY_POLICY).is_none_or(|p| p != attachments_web::SANDBOX) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(CSP));
+    }
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
     headers.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-cache"));
@@ -782,16 +788,18 @@ struct TaskReply {
     blocks: Vec<store::TaskLink>,
     comments: Vec<store::Comment>,
     images: Vec<store::Image>,
+    files: Vec<crate::attachments::Shown>,
     task: store::Task,
     waits_on: Vec<store::TaskLink>,
 }
 
 async fn get_task(State(home): Shared, Path(id): Path<i64>) -> Response {
-    with_store(home, move |_, s| {
+    with_store(home, move |h, s| {
         Ok(TaskReply {
             blocks: s.task_links(id, true)?,
             comments: s.list_comments(id)?,
             images: s.list_images(id)?,
+            files: crate::attachments::shown(h, s.list_attachments(id)?),
             task: s.get_task(id)?,
             waits_on: s.task_links(id, false)?,
         })
@@ -888,6 +896,8 @@ struct NewComment {
     body: String,
     #[serde(default)]
     images: Vec<String>,
+    #[serde(default)]
+    files: Vec<attachments_web::Named>,
 }
 
 async fn add_comment(State(home): Shared, Path(id): Path<i64>, Json(c): Json<NewComment>) -> Response {
@@ -895,7 +905,7 @@ async fn add_comment(State(home): Shared, Path(id): Path<i64>, Json(c): Json<New
         for file in &c.images {
             image_saved(h, file)?;
         }
-        s.add_comment(id, "me", &c.body, &c.images)
+        attachments_web::add_comment(h, s, id, &c.body, &c.images, &c.files)
     })
     .await
 }

@@ -11,7 +11,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-use super::{Error, Result, Store};
+use super::{Comment, Error, ImagesOf, Result, Store, check_image, clean_author};
 
 /// Append-only, like `MIGRATIONS`: never edit one after release.
 pub const FORK_MIGRATIONS: &[&str] = &[
@@ -33,6 +33,22 @@ pub const FORK_MIGRATIONS: &[&str] = &[
      CREATE TRIGGER fuda_webhooks_insert AFTER INSERT ON fuda_webhooks BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
      CREATE TRIGGER fuda_webhooks_update AFTER UPDATE ON fuda_webhooks BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
      CREATE TRIGGER fuda_webhooks_delete AFTER DELETE ON fuda_webhooks BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;",
+    // Files other than images, saved in `files/` (see `attachments`); images stay in `images`.
+    // `computer` saved the file: one over `attachments::SYNC_LIMIT` is only there.
+    "CREATE TABLE fuda_attachments (
+         id         INTEGER PRIMARY KEY AUTOINCREMENT,
+         task_id    INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+         comment_id INTEGER REFERENCES comments(id) ON DELETE CASCADE,
+         file       TEXT NOT NULL,
+         name       TEXT NOT NULL,
+         size       INTEGER NOT NULL,
+         computer   TEXT NOT NULL,
+         created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+     );
+     CREATE INDEX fuda_attachments_by_task ON fuda_attachments(task_id);
+     CREATE TRIGGER fuda_attachments_insert AFTER INSERT ON fuda_attachments BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
+     CREATE TRIGGER fuda_attachments_update AFTER UPDATE ON fuda_attachments BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;
+     CREATE TRIGGER fuda_attachments_delete AFTER DELETE ON fuda_attachments BEGIN UPDATE meta SET value = value + 1 WHERE key = 'changes'; END;",
 ];
 
 fn fork_version(c: &Connection) -> rusqlite::Result<Option<usize>> {
@@ -353,6 +369,175 @@ impl Store {
     }
 }
 
+/// A file attached to a task, or to one of its comments.
+#[derive(Debug, Clone, Serialize)]
+pub struct Attachment {
+    pub id: i64,
+    pub task_id: i64,
+    pub comment_id: Option<i64>,
+    /// `<hash16>.<ext>` in `home.files()`.
+    pub file: String,
+    /// What people see and download it as.
+    pub name: String,
+    pub size: i64,
+    /// The computer that saved it, the only one that has it when it is too big to sync.
+    pub computer: String,
+    pub created_at: String,
+}
+
+/// A saved file to attach, as `attachments::saved` reads it from the disk.
+#[derive(Debug, Clone)]
+pub struct NewFile {
+    pub file: String,
+    pub name: String,
+    pub size: i64,
+    pub computer: String,
+}
+
+/// A file the board saved, with a clean name of the same type.
+fn check_file(f: &NewFile) -> Result<NewFile> {
+    let ext = f.file.split_once('.').map(|(_, ext)| ext);
+    if !crate::attachments::valid_file(&f.file) || f.size < 0 {
+        return Err(Error::Invalid(format!("{:?} is not a file Fuda saved", f.file)));
+    }
+    let name = crate::attachments::clean_name(&f.name).map_err(Error::Invalid)?;
+    if crate::attachments::ext_of(&name) != ext {
+        return Err(Error::Invalid(format!("{name:?} is not a .{} file", ext.unwrap_or_default())));
+    }
+    Ok(NewFile { name, computer: f.computer.trim().to_string(), ..f.clone() })
+}
+
+fn insert_file(c: &Connection, task_id: i64, comment_id: Option<i64>, f: &NewFile) -> Result<i64> {
+    c.execute(
+        "INSERT INTO fuda_attachments (task_id, comment_id, file, name, size, computer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![task_id, comment_id, f.file, f.name, f.size, f.computer],
+    )?;
+    Ok(c.last_insert_rowid())
+}
+
+impl Store {
+    const ATTACHMENT_SELECT: &str =
+        "SELECT id, task_id, comment_id, file, name, size, computer, created_at FROM fuda_attachments";
+
+    fn attachment_row(r: &Row) -> rusqlite::Result<Attachment> {
+        Ok(Attachment {
+            id: r.get(0)?,
+            task_id: r.get(1)?,
+            comment_id: r.get(2)?,
+            file: r.get(3)?,
+            name: r.get(4)?,
+            size: r.get(5)?,
+            computer: r.get(6)?,
+            created_at: r.get(7)?,
+        })
+    }
+
+    /// Attaches a saved file to the task, or to its comment `comment_id`.
+    pub fn add_attachment(&self, task_id: i64, comment_id: Option<i64>, file: &NewFile) -> Result<Attachment> {
+        let file = check_file(file)?;
+        self.get_task(task_id)?;
+        let id = self.write(|c| {
+            if let Some(comment) = comment_id {
+                let on: Option<i64> =
+                    c.query_row("SELECT task_id FROM comments WHERE id = ?1", [comment], |r| r.get(0)).optional()?;
+                if on != Some(task_id) {
+                    return Err(Error::NotFound(format!("no comment {comment} on task {task_id}")));
+                }
+            }
+            insert_file(c, task_id, comment_id, &file)
+        })?;
+        self.attachment(id)
+    }
+
+    /// The task's attachments, its comments' too, oldest first.
+    pub fn list_attachments(&self, task_id: i64) -> Result<Vec<Attachment>> {
+        let sql = format!("{} WHERE task_id = ?1 ORDER BY id", Self::ATTACHMENT_SELECT);
+        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let rows = stmt.query_map([task_id], Self::attachment_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn attachment(&self, id: i64) -> Result<Attachment> {
+        let sql = format!("{} WHERE id = ?1", Self::ATTACHMENT_SELECT);
+        self.conn
+            .query_row(&sql, [id], Self::attachment_row)
+            .optional()?
+            .ok_or_else(|| Error::NotFound(format!("no attachment {id}")))
+    }
+
+    pub fn delete_attachment(&self, id: i64) -> Result<Attachment> {
+        let attachment = self.attachment(id)?;
+        self.conn.execute("DELETE FROM fuda_attachments WHERE id = ?1", [id])?;
+        Ok(attachment)
+    }
+
+    /// The files attached where `of` is about to be deleted; an image has none.
+    pub fn attachment_files(&self, of: &ImagesOf) -> Result<Vec<String>> {
+        let (sql, id) = match of {
+            ImagesOf::Tasks(ids) => {
+                let mut files = Vec::new();
+                for id in ids {
+                    files.extend(self.attachment_files(&ImagesOf::Task(*id))?);
+                }
+                return Ok(files);
+            }
+            ImagesOf::Image(_) => return Ok(Vec::new()),
+            ImagesOf::Comment(id) => ("SELECT DISTINCT file FROM fuda_attachments WHERE comment_id = ?1", id),
+            ImagesOf::Task(id) => ("SELECT DISTINCT file FROM fuda_attachments WHERE task_id = ?1", id),
+            ImagesOf::Project(id) => (
+                "SELECT DISTINCT a.file FROM fuda_attachments a JOIN tasks t ON t.id = a.task_id WHERE t.project_id = ?1",
+                id,
+            ),
+        };
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let rows = stmt.query_map([id], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Those of `files` no attachment uses any more.
+    pub fn unused_attachments(&self, files: Vec<String>) -> Result<Vec<String>> {
+        let mut used = self.conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM fuda_attachments WHERE file = ?1)")?;
+        let mut unused = Vec::new();
+        for file in files {
+            if !used.query_row([&file], |r| r.get::<_, bool>(0))? && !unused.contains(&file) {
+                unused.push(file);
+            }
+        }
+        Ok(unused)
+    }
+
+    /// A comment with its images and files, all or none. Its body may be empty when it has one.
+    pub fn add_comment_with_files(
+        &self,
+        task_id: i64,
+        author: &str,
+        body: &str,
+        images: &[String],
+        files: &[NewFile],
+    ) -> Result<Comment> {
+        if files.is_empty() {
+            return self.add_comment(task_id, author, body, images);
+        }
+        let body = body.trim();
+        images.iter().try_for_each(|f| check_image(f))?;
+        let files = files.iter().map(check_file).collect::<Result<Vec<_>>>()?;
+        let author = clean_author(author);
+        self.get_task(task_id)?;
+        let id = self.write(|c| {
+            let id = Self::insert_comment(c, task_id, author, body)?;
+            let mut insert = c.prepare("INSERT INTO images (task_id, comment_id, file) VALUES (?1, ?2, ?3)")?;
+            for file in images {
+                insert.execute(params![task_id, id, file])?;
+            }
+            for file in &files {
+                insert_file(c, task_id, Some(id), file)?;
+            }
+            Ok(id)
+        })?;
+        self.get_comment(id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::MIGRATIONS;
@@ -425,7 +610,7 @@ mod tests {
         let (_dir, s) = store();
         s.conn
             .execute_batch(&format!(
-                "DROP TABLE fuda_webhooks; DELETE FROM meta WHERE key = 'fork_version';
+                "DROP TABLE fuda_webhooks; DROP TABLE fuda_attachments; DELETE FROM meta WHERE key = 'fork_version';
                  UPDATE meta SET value = '{}' WHERE key = 'schema_version';",
                 MIGRATIONS.len() + 1
             ))
@@ -566,5 +751,112 @@ mod tests {
         // A webhook from 2019 doesn't replay 2020: only the last minute is sent again.
         assert_eq!(s.last_event_before("2019-01-01T00:00:00Z").unwrap(), 1);
         assert_eq!(s.last_event_before("9999-01-01T00:00:00Z").unwrap(), 2);
+    }
+
+    fn pdf(file: &str, name: &str) -> NewFile {
+        NewFile { file: file.into(), name: name.into(), size: 240, computer: " mac ".into() }
+    }
+
+    #[test]
+    fn attachments_are_added_listed_and_deleted() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "t", "").unwrap();
+        let changes = s.changes().unwrap();
+        let a = s.add_attachment(t.id, None, &pdf("0123456789abcdef.pdf", "../Rapport\n.pdf")).unwrap();
+        assert!(s.changes().unwrap() > changes);
+        assert_eq!((a.task_id, a.comment_id, a.size), (t.id, None, 240));
+        assert_eq!((a.name.as_str(), a.computer.as_str()), ("Rapport.pdf", "mac"));
+        assert!(!a.created_at.is_empty());
+        assert_eq!(s.attachment(a.id).unwrap().file, "0123456789abcdef.pdf");
+
+        let c = s.add_comment(t.id, "me", "see", &[]).unwrap();
+        let on_comment = s.add_attachment(t.id, Some(c.id), &pdf("fedcba9876543210.md", "notes.md")).unwrap();
+        assert_eq!(on_comment.comment_id, Some(c.id));
+        let names: Vec<_> = s.list_attachments(t.id).unwrap().into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["Rapport.pdf", "notes.md"]);
+
+        let changes = s.changes().unwrap();
+        assert_eq!(s.delete_attachment(a.id).unwrap().id, a.id);
+        assert!(s.changes().unwrap() > changes);
+        assert!(matches!(s.attachment(a.id), Err(Error::NotFound(_))));
+        assert!(matches!(s.delete_attachment(a.id), Err(Error::NotFound(_))));
+        s.delete_comment(c.id).unwrap();
+        assert!(s.list_attachments(t.id).unwrap().is_empty(), "a comment takes its files along");
+    }
+
+    #[test]
+    fn attachments_refuse_what_the_board_did_not_save() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "t", "").unwrap();
+        let other = s.create_task(p.id, "other", "").unwrap();
+        let c = s.add_comment(other.id, "me", "elsewhere", &[]).unwrap();
+        let ok = pdf("0123456789abcdef.pdf", "a.pdf");
+        for bad in [
+            pdf("../etc/passwd", "a.pdf"),
+            pdf("0123456789abcdef.png", "a.png"),
+            pdf("0123456789abcdef.pdf", "a.html"),
+            pdf("0123456789abcdef.pdf", "a.txt"),
+            pdf("0123456789abcdef.pdf", ""),
+            NewFile { size: -1, ..ok.clone() },
+        ] {
+            assert!(matches!(s.add_attachment(t.id, None, &bad), Err(Error::Invalid(_))), "{bad:?}");
+        }
+        assert!(matches!(s.add_attachment(t.id + 9, None, &ok), Err(Error::NotFound(_))));
+        let wrong = s.add_attachment(t.id, Some(c.id), &ok).unwrap_err();
+        assert!(matches!(wrong, Error::NotFound(_)), "the comment is on another task");
+        assert!(matches!(s.add_attachment(t.id, Some(c.id + 9), &ok), Err(Error::NotFound(_))));
+        assert!(s.list_attachments(t.id).unwrap().is_empty());
+        assert!(s.add_attachment(t.id, None, &pdf("0123456789abcdef.pdf", "UPPER.PDF")).is_ok());
+    }
+
+    #[test]
+    fn a_comment_with_files_is_written_whole() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "t", "").unwrap();
+        let image = vec!["6fec521a01297ab5.png".to_string()];
+        let files = [pdf("0123456789abcdef.pdf", "a.pdf"), pdf("fedcba9876543210.csv", "b.csv")];
+        let c = s.add_comment_with_files(t.id, " ", "  ", &image, &files).unwrap();
+        assert_eq!((c.author.as_str(), c.body.as_str()), ("me", ""), "a file is enough");
+        let attached = s.list_attachments(t.id).unwrap();
+        assert_eq!(attached.len(), 2);
+        assert!(attached.iter().all(|a| a.comment_id == Some(c.id)));
+        assert_eq!(s.list_images(t.id).unwrap()[0].comment_id, Some(c.id));
+
+        let bad = [pdf("0123456789abcdef.pdf", "a.pdf"), pdf("0123456789abcdef.pdf", "a.exe")];
+        assert!(s.add_comment_with_files(t.id, "me", "x", &[], &bad).is_err());
+        assert_eq!(s.list_comments(t.id).unwrap().len(), 1, "nothing of a refused comment is kept");
+        assert_eq!(s.list_attachments(t.id).unwrap().len(), 2);
+        assert!(s.add_comment_with_files(t.id, "me", " ", &[], &[]).is_err(), "nothing at all");
+        assert!(matches!(s.add_comment_with_files(t.id + 9, "me", "", &[], &files), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn deleting_finds_the_files_left_unused() {
+        let (_dir, s) = store();
+        let p = s.create_project("api", "", None).unwrap();
+        let q = s.create_project("web", "", None).unwrap();
+        let t = s.create_task(p.id, "t", "").unwrap();
+        let u = s.create_task(q.id, "u", "").unwrap();
+        let shared = pdf("0123456789abcdef.pdf", "a.pdf");
+        let c = s.add_comment_with_files(t.id, "me", "", &[], &[pdf("fedcba9876543210.zip", "z.zip")]).unwrap();
+        let a = s.add_attachment(t.id, None, &shared).unwrap();
+        s.add_attachment(u.id, None, &NewFile { name: "same.pdf".into(), ..shared.clone() }).unwrap();
+
+        assert!(s.attachment_files(&ImagesOf::Image(a.id)).unwrap().is_empty());
+        assert_eq!(s.attachment_files(&ImagesOf::Comment(c.id)).unwrap(), ["fedcba9876543210.zip"]);
+        assert_eq!(s.attachment_files(&ImagesOf::Task(t.id)).unwrap().len(), 2);
+        assert_eq!(s.attachment_files(&ImagesOf::Tasks(vec![t.id, u.id])).unwrap().len(), 3);
+        assert_eq!(s.attachment_files(&ImagesOf::Project(q.id)).unwrap(), ["0123456789abcdef.pdf"]);
+
+        let files = s.attachment_files(&ImagesOf::Tasks(vec![t.id, u.id])).unwrap();
+        s.delete_task(t.id).unwrap();
+        assert_eq!(s.unused_attachments(files.clone()).unwrap(), ["fedcba9876543210.zip"], "u still has the PDF");
+        s.delete_project("web").unwrap();
+        let mut unused = s.unused_attachments(files).unwrap();
+        unused.sort();
+        assert_eq!(unused, ["0123456789abcdef.pdf", "fedcba9876543210.zip"]);
     }
 }

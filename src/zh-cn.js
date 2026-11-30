@@ -97,6 +97,10 @@ const ZH_CN = {
   "Delete comment": "删除评论",
   "Remove image": "移除图片",
   "Attached image": "图片附件",
+  "Attach a file": "添加附件",
+  "Remove file": "移除文件",
+  "Not on this computer": "不在这台电脑上",
+  "Over 5 MB: stays on {0}": "超过 5 MB：仅保存在 {0}",
   "That task was deleted": "该任务已被删除",
 
   // Confirms and toasts.

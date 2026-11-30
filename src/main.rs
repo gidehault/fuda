@@ -1,3 +1,4 @@
+mod attachments;
 mod export;
 mod home;
 mod images;

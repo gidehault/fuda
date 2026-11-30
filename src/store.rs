@@ -17,7 +17,7 @@ use serde::Serialize;
 #[path = "fork.rs"]
 mod fork;
 #[allow(unused_imports)] // Until the HTTP API uses them.
-pub use fork::{EVENT_KINDS, HookEvent, Webhook, WebhookPatch};
+pub use fork::{Attachment, EVENT_KINDS, HookEvent, NewFile, Webhook, WebhookPatch};
 
 /// The oldest schema version whose Kanzo can still use a database at the latest one.
 /// Adding a table or a column with a default leaves older versions working, so a board
