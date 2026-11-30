@@ -6,8 +6,6 @@
 //! `fuda sync` carries the files up to `SYNC_LIMIT`; bigger ones stay on the computer that
 //! saved them, which the row names. `fuda share` doesn't carry them yet.
 
-#![allow(dead_code)] // Until the board serves files.
-
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -21,6 +19,7 @@ use crate::store::{self, Attachment, Error, NewFile, Store};
 /// The largest file the board takes.
 pub const LIMIT: usize = 25 * 1024 * 1024;
 /// Bigger files stay on the computer that saved them: `fuda sync` leaves them out.
+#[allow(dead_code)] // Until fuda sync uses it.
 pub const SYNC_LIMIT: u64 = 5 * 1024 * 1024;
 /// The longest name kept, in characters.
 const NAME_LIMIT: usize = 200;

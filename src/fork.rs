@@ -370,7 +370,6 @@ impl Store {
 }
 
 /// A file attached to a task, or to one of its comments.
-#[allow(dead_code)] // Until the board serves files.
 #[derive(Debug, Clone, Serialize)]
 pub struct Attachment {
     pub id: i64,
@@ -387,7 +386,6 @@ pub struct Attachment {
 }
 
 /// A saved file to attach, as `attachments::saved` reads it from the disk.
-#[allow(dead_code)] // Until the board serves files.
 #[derive(Debug, Clone)]
 pub struct NewFile {
     pub file: String,
@@ -397,7 +395,6 @@ pub struct NewFile {
 }
 
 /// A file the board saved, with a clean name of the same type.
-#[allow(dead_code)] // Until the board serves files.
 fn check_file(f: &NewFile) -> Result<NewFile> {
     let ext = f.file.split_once('.').map(|(_, ext)| ext);
     if !crate::attachments::valid_file(&f.file) || f.size < 0 {
@@ -410,7 +407,6 @@ fn check_file(f: &NewFile) -> Result<NewFile> {
     Ok(NewFile { name, computer: f.computer.trim().to_string(), ..f.clone() })
 }
 
-#[allow(dead_code)] // Until the board serves files.
 fn insert_file(c: &Connection, task_id: i64, comment_id: Option<i64>, f: &NewFile) -> Result<i64> {
     c.execute(
         "INSERT INTO fuda_attachments (task_id, comment_id, file, name, size, computer) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
@@ -419,7 +415,6 @@ fn insert_file(c: &Connection, task_id: i64, comment_id: Option<i64>, f: &NewFil
     Ok(c.last_insert_rowid())
 }
 
-#[allow(dead_code)] // Until the board serves files.
 impl Store {
     const ATTACHMENT_SELECT: &str =
         "SELECT id, task_id, comment_id, file, name, size, computer, created_at FROM fuda_attachments";
