@@ -449,6 +449,9 @@ impl Kanzo {
                     out.push('\n');
                 }
                 out.pop();
+                if let Some(columns) = store.added_columns_line() {
+                    let _ = write!(out, "\n{columns}");
+                }
                 Ok(out)
             })
             .await)
@@ -1735,5 +1738,34 @@ mod tests {
         assert_eq!(ctx.remote("Acme/API"), "git@gitlab.com:acme/api.git");
         assert_eq!(ctx.remote("https://git.example.com/acme/api"), "https://git.example.com/acme/api");
         assert_eq!(ctx.remote("me/web"), "me/web");
+    }
+
+    #[test]
+    fn agents_move_tasks_into_an_added_column_and_list_projects_names_the_columns() {
+        block_on(async {
+            let (dir, home, _) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let mut call = async |name: &str, args: Value| -> String {
+                let params = json!({ "name": name, "arguments": args, "_meta": stateless(None) });
+                let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+                let reply = agent.send(message).await.unwrap();
+                reply["result"]["content"][0]["text"].as_str().unwrap().to_string()
+            };
+            assert_eq!(call("list_projects", json!({})).await, "api: 1 open of 1", "unchanged without added columns");
+
+            let qa = crate::store::ColumnPatch { label: Some("QA".into()), ..Default::default() };
+            home.store().unwrap().add_column(qa).unwrap();
+            assert_eq!(
+                call("list_projects", json!({})).await,
+                "api: 1 open of 1\nColumns: todo, doing, review, qa, done."
+            );
+            let moved = call("update_task", json!({ "id": "api#1", "status": "qa" })).await;
+            assert_eq!(moved, "Updated api#1, todo -> qa: Ship it");
+            call("create_task", json!({ "title": "Next", "project": "api" })).await;
+            let next = call("next_task", json!({ "project": "api" })).await;
+            assert!(next.contains("api#2") && home.store().unwrap().get_task(2).unwrap().status == "doing", "{next}");
+            let wrong = call("update_task", json!({ "id": "api#1", "status": "nope" })).await;
+            assert!(wrong.contains("todo, doing, review, qa, done"), "{wrong}");
+        });
     }
 }

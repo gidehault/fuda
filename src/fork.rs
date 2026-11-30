@@ -895,6 +895,12 @@ impl Store {
             Ok(ids.len())
         })
     }
+
+    /// For `list_projects`: the columns' keys, only when some were added, as agents can't guess them.
+    pub fn added_columns_line(&self) -> Option<String> {
+        let statuses = self.statuses();
+        statuses.iter().any(|s| own_position(s).is_none()).then(|| format!("Columns: {}.", statuses.join(", ")))
+    }
 }
 
 #[cfg(test)]
