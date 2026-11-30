@@ -261,6 +261,13 @@ struct GetImageArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct GetAttachmentArgs {
+    /// Like 12, from get_task's Files.
+    #[schemars(with = "i64")]
+    id: TaskKey,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct CreateTaskArgs {
     title: String,
     /// Markdown.
@@ -280,7 +287,7 @@ struct CreateTaskArgs {
     /// [{data: base64, mime}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     images: Option<Vec<images::Attached>>,
-    /// PDF, text, zip, docx, xlsx: [{data: base64, name}], or locally [{path}].
+    /// [{data: base64, name}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     files: Option<Vec<attachments::Attached>>,
 }
@@ -314,7 +321,7 @@ struct UpdateTaskArgs {
     /// [{data: base64, mime}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     images: Option<Vec<images::Attached>>,
-    /// PDF, text, zip, docx, xlsx: [{data: base64, name}], or locally [{path}].
+    /// [{data: base64, name}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     files: Option<Vec<attachments::Attached>>,
 }
@@ -331,7 +338,7 @@ struct AddCommentArgs {
     /// [{data: base64, mime}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     images: Option<Vec<images::Attached>>,
-    /// PDF, text, zip, docx, xlsx: [{data: base64, name}], or locally [{path}].
+    /// [{data: base64, name}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     files: Option<Vec<attachments::Attached>>,
 }
@@ -566,6 +573,29 @@ impl Kanzo {
         let outcome = tokio::task::spawn_blocking(move || images::content(&dir, &args.file)).await;
         Ok(match outcome.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
             Ok(image) => CallToolResult::success(vec![image]),
+            Err(text) => reply(Err(text)),
+        })
+    }
+
+    #[tool(description = "Read a file from get_task.")]
+    async fn get_attachment(
+        &self,
+        Parameters(args): Parameters<GetAttachmentArgs>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let home = self.ctx.home.clone();
+        let outcome = tokio::task::spawn_blocking(move || {
+            let id = match args.id {
+                TaskKey::Number(n) => Some(n),
+                TaskKey::Text(s) => s.trim().trim_start_matches('#').parse().ok(),
+            };
+            let id = id.ok_or("Pass a file's id, like 12.")?;
+            let store = home.store().map_err(|e| e.to_string())?;
+            let attachment = store.attachment(id).map_err(|e| e.to_string())?;
+            attachments::content(&home, &attachment)
+        })
+        .await;
+        Ok(match outcome.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
+            Ok(file) => CallToolResult::success(vec![file]),
             Err(text) => reply(Err(text)),
         })
     }
@@ -1314,9 +1344,9 @@ mod tests {
     }
 
     #[test]
-    fn update_task_takes_an_optional_comment_and_escalation_and_the_tool_list_keeps_eleven_tools() {
+    fn update_task_takes_an_optional_comment_and_escalation_and_the_tool_list_keeps_twelve_tools() {
         let router = Kanzo::tools();
-        assert_eq!(router.map.len(), 11);
+        assert_eq!(router.map.len(), 12);
         let route = router.map.values().find(|r| r.attr.name == "update_task").unwrap();
         let schema = &route.attr.input_schema;
         assert_eq!(schema["properties"]["comment"]["type"], "string");
@@ -1568,6 +1598,38 @@ mod tests {
             );
             let got = result(&mut agent, "get_task", json!({ "id": "api#1" })).await;
             assert_eq!(got["content"][0]["text"], shown);
+        });
+    }
+
+    #[test]
+    fn get_attachment_sends_text_as_text_and_the_rest_as_base64() {
+        block_on(async {
+            let (dir, home, _task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let files = json!([file("# Notes é".as_bytes(), "my notes.md"), file(b"%PDF-1", "rapport.pdf")]);
+            result(&mut agent, "update_task", json!({ "id": "api#1", "files": files })).await;
+            let notes = result(&mut agent, "get_attachment", json!({ "id": 1 })).await;
+            let resource =
+                json!({ "uri": "fuda://files/1/my%20notes.md", "mimeType": "text/markdown", "text": "# Notes é" });
+            assert_eq!(notes["content"], json!([{ "type": "resource", "resource": resource }]));
+            let pdf = result(&mut agent, "get_attachment", json!({ "id": "#2" })).await;
+            let resource =
+                json!({ "uri": "fuda://files/2/rapport.pdf", "mimeType": "application/pdf", "blob": "JVBERi0x" });
+            assert_eq!(pdf["content"], json!([{ "type": "resource", "resource": resource }]));
+
+            let saved = home.store().unwrap().attachment(2).unwrap();
+            std::fs::remove_file(home.files().join(saved.file)).unwrap();
+            let away =
+                format!("File #2 rapport.pdf is not on this computer; it was saved on {}.", attachments::computer());
+            for (id, error) in
+                [(json!(2), away.as_str()), (json!(9), "no attachment 9"), (json!("x"), "Pass a file's id, like 12.")]
+            {
+                let refused = result(&mut agent, "get_attachment", json!({ "id": id })).await;
+                assert_eq!(
+                    (refused["isError"].clone(), refused["content"][0]["text"].clone()),
+                    (json!(true), json!(error))
+                );
+            }
         });
     }
 

@@ -11,6 +11,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+use rmcp::model::{ContentBlock, ResourceContents};
 use serde::{Deserialize, Serialize};
 
 use crate::home::Home;
@@ -285,6 +288,34 @@ pub fn shown(home: &Home, attachments: Vec<Attachment>) -> Vec<Shown> {
             computer: a.computer,
         })
         .collect()
+}
+
+/// An attachment as an MCP resource: text for a text file, base64 for the others.
+pub fn content(home: &Home, a: &Attachment) -> Result<ContentBlock, String> {
+    let bytes = read(&home.files(), &a.file).map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => e.to_string(),
+        _ => format!("File #{} {} is not on this computer; it was saved on {}.", a.id, a.name, a.computer),
+    })?;
+    let ext = a.file.rsplit_once('.').map_or("", |(_, ext)| ext);
+    let mut uri = format!("fuda://files/{}/", a.id);
+    for b in a.name.bytes() {
+        // Unreserved characters stay; the rest are percent-encoded.
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    let contents = match matches!(ext, "txt" | "md" | "csv" | "json" | "log") {
+        true => String::from_utf8(bytes).map_err(|e| e.into_bytes()),
+        false => Err(bytes),
+    };
+    let contents = match contents {
+        Ok(text) => ResourceContents::text(text, uri),
+        Err(bytes) => ResourceContents::blob(B64.encode(bytes), uri),
+    };
+    let mime = mime(ext).split(';').next().unwrap_or_default();
+    Ok(ContentBlock::resource(contents.with_mime_type(mime)))
 }
 
 /// `Files: #12 rapport.pdf (240 KB), #13 notes.md (2 KB)`, as `get_task` lists them.
