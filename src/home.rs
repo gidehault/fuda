@@ -203,6 +203,11 @@ impl Home {
         self.dir.join("images")
     }
 
+    /// Attached files other than images; see `attachments`.
+    pub fn files(&self) -> PathBuf {
+        self.dir.join("files")
+    }
+
     /// The same image can be attached in several places, and is stored once.
     pub fn deleting_images<T>(
         &self,
