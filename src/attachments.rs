@@ -11,9 +11,10 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::home::Home;
+use crate::images;
 use crate::store::{self, Attachment, Error, NewFile, Store};
 
 /// The largest file the board takes.
@@ -193,6 +194,72 @@ pub fn stage(home: &Home, git: impl Fn(&[&str]) -> anyhow::Result<String>) -> an
     Ok(())
 }
 
+/// A file an agent attaches: `data` in base64 with its `name`, or a `path` on its computer.
+#[derive(Deserialize)]
+pub struct Attached {
+    data: Option<String>,
+    name: Option<String>,
+    path: Option<String>,
+}
+
+/// A local file's clean name and bytes, at most `LIMIT`.
+fn read_path(path: &str) -> store::Result<(String, Vec<u8>)> {
+    let name = clean_name(path).map_err(|e| Error::Invalid(format!("{path}: {e}")))?;
+    let bytes = images::read_file(Path::new(path)).map_err(|e| match e.kind() {
+        io::ErrorKind::FileTooLarge => Error::Invalid("the file is over 25 MB".into()),
+        _ => Error::Invalid(format!("cannot read {path}: {e}")),
+    })?;
+    Ok((name, bytes))
+}
+
+/// Saves the images and files an agent sent in one call, all or none, 100 MB at most in all,
+/// and returns the images' files and the files to attach. Only an agent on this computer
+/// (`local`) can send paths.
+pub fn save(
+    home: &Home,
+    images: Option<&[images::Attached]>,
+    files: Option<&[Attached]>,
+    local: bool,
+) -> store::Result<(Vec<String>, Vec<NewFile>)> {
+    let (mut checked, mut total) = (Vec::new(), 0);
+    for file in files.unwrap_or_default() {
+        let (name, bytes) = match file {
+            Attached { path: Some(path), .. } if local => read_path(path)?,
+            Attached { path: Some(_), .. } => {
+                return Err(Error::Invalid("Over HTTP, send files as data and name, not path.".into()));
+            }
+            Attached { data: Some(data), name: Some(name), .. } => {
+                (clean_name(name).map_err(Error::Invalid)?, images::decode(data, "file")?)
+            }
+            _ => return Err(Error::Invalid("Each file needs data and name, or path.".into())),
+        };
+        let ext = check(&name, &bytes).map_err(Error::Invalid)?;
+        total += bytes.len();
+        if total > images::CALL_LIMIT {
+            return Err(Error::Invalid("the images and files are over 100 MB in all".into()));
+        }
+        checked.push((name, ext, bytes));
+    }
+    let images = images::save(&home.images(), images, local, total)?;
+    let dir = home.files();
+    let mut saved = Vec::new();
+    for (name, ext, bytes) in checked {
+        let path = write(&dir, ext, &bytes).map_err(|e| Error::Invalid(format!("cannot save the file: {e}")))?;
+        let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+        saved.push(NewFile { file, name, size: bytes.len() as i64, computer: computer() });
+    }
+    Ok((images, saved))
+}
+
+/// What a tool adds to its reply when it attached files.
+pub fn attached(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "\n1 file attached.".into(),
+        n => format!("\n{n} files attached."),
+    }
+}
+
 /// An attachment as the board shows it.
 #[derive(Debug, Serialize)]
 pub struct Shown {
@@ -243,6 +310,28 @@ mod tests {
         assert_eq!(check("a.md", b"\xff\xfe").unwrap_err(), "the data is not a .md file");
         let big = [b"%PDF-".as_slice(), &vec![0; LIMIT]].concat();
         assert_eq!(check("a.pdf", &big).unwrap_err(), "the file is over 25 MB");
+    }
+
+    #[test]
+    fn one_call_attaches_at_most_100_mb_of_images_and_files() {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::open(dir.path().to_path_buf()).unwrap();
+        let pdf = |n: u8| {
+            let mut bytes = vec![n; LIMIT];
+            bytes[..5].copy_from_slice(b"%PDF-");
+            let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+            serde_json::from_value(serde_json::json!({ "data": data, "name": "a.pdf" })).unwrap()
+        };
+        let files: Vec<Attached> = (0..4).map(pdf).collect();
+        let png = serde_json::json!([{ "data": "iVBORw0KGgoB", "mime": "image/png" }]);
+        let images: Vec<images::Attached> = serde_json::from_value(png).unwrap();
+        let refused = save(&home, Some(&images), Some(&files), true).unwrap_err();
+        assert_eq!(refused.to_string(), "the images and files are over 100 MB in all");
+        let files: Vec<Attached> = (0..5).map(pdf).collect();
+        let refused = save(&home, None, Some(&files), true).unwrap_err();
+        assert_eq!(refused.to_string(), "the images and files are over 100 MB in all");
+        assert!(!home.files().exists() && !home.images().exists(), "nothing saved");
     }
 
     #[test]

@@ -23,6 +23,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
+use crate::attachments;
 use crate::home::Home;
 use crate::images;
 use crate::share::{self, Net};
@@ -279,6 +280,9 @@ struct CreateTaskArgs {
     /// [{data: base64, mime}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     images: Option<Vec<images::Attached>>,
+    /// PDF, text, zip, docx, xlsx: [{data: base64, name}], or locally [{path}].
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    files: Option<Vec<attachments::Attached>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -310,6 +314,9 @@ struct UpdateTaskArgs {
     /// [{data: base64, mime}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     images: Option<Vec<images::Attached>>,
+    /// PDF, text, zip, docx, xlsx: [{data: base64, name}], or locally [{path}].
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    files: Option<Vec<attachments::Attached>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -324,6 +331,9 @@ struct AddCommentArgs {
     /// [{data: base64, mime}], or locally [{path}].
     #[schemars(with = "Option<Vec<serde_json::Value>>")]
     images: Option<Vec<images::Attached>>,
+    /// PDF, text, zip, docx, xlsx: [{data: base64, name}], or locally [{path}].
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    files: Option<Vec<attachments::Attached>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -569,15 +579,26 @@ impl Kanzo {
         let local = self.ctx.cwd.is_some();
         Ok(self
             .run_for(&ext, move |ctx, store| {
-                let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on, images } =
-                    args;
+                let CreateTaskArgs {
+                    title,
+                    description,
+                    project,
+                    tags,
+                    status,
+                    human,
+                    priority,
+                    waits_on,
+                    images,
+                    files: attach,
+                } = args;
                 let project = ctx.project(store, project.as_deref())?;
                 let status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
-                let files = images::save(&ctx.home.images(), images.as_deref(), local)?;
+                let (files, attach) = attachments::save(&ctx.home, images.as_deref(), attach.as_deref(), local)?;
                 let patch = TaskPatch { description, status, tags, human, priority, waits_on, ..Default::default() };
                 let t = store.create_task_in(project.id, &title, patch)?;
                 files.iter().try_for_each(|f| store.add_image(t.id, f).map(drop))?;
-                let attached = images::attached(files.len());
+                attach.iter().try_for_each(|f| store.add_attachment(t.id, None, f).map(drop))?;
+                let attached = images::attached(files.len()) + &attachments::attached(attach.len());
                 Ok(format!("Created {} in {}: {}{}{attached}", t.key(), t.status, t.title, waits_note(store, &t)?))
             })
             .await)
@@ -594,7 +615,8 @@ impl Kanzo {
         Ok(self
             .run(move |ctx, store| {
                 let before = args.id.find(store)?;
-                let files = images::save(&ctx.home.images(), args.images.as_deref(), local)?;
+                let (files, attach) =
+                    attachments::save(&ctx.home, args.images.as_deref(), args.files.as_deref(), local)?;
                 let status = args.status.map(|s| s.trim().to_ascii_lowercase());
                 let project = args.project.as_deref().map(str::trim).filter(|p| !p.is_empty());
                 let project_id = project.map(|p| store.find_project(p)).transpose()?.map(|p| p.id);
@@ -629,7 +651,9 @@ impl Kanzo {
                     let _ = write!(out, "\nComment added as {author}.");
                 }
                 files.iter().try_for_each(|f| store.add_image(after.id, f).map(drop))?;
+                attach.iter().try_for_each(|f| store.add_attachment(after.id, None, f).map(drop))?;
                 out.push_str(&images::attached(files.len()));
+                out.push_str(&attachments::attached(attach.len()));
                 Ok(out)
             })
             .await)
@@ -647,9 +671,11 @@ impl Kanzo {
         Ok(self
             .run(move |ctx, store| {
                 let task = args.id.find(store)?;
-                let files = images::save(&ctx.home.images(), args.images.as_deref(), local)?;
-                store.add_comment(task.id, &author, &args.body, &files)?;
-                Ok(format!("Comment added to {} as {author}.{}", task.key(), images::attached(files.len())))
+                let (files, attach) =
+                    attachments::save(&ctx.home, args.images.as_deref(), args.files.as_deref(), local)?;
+                store.add_comment_with_files(task.id, &author, &args.body, &files, &attach)?;
+                let attached = images::attached(files.len()) + &attachments::attached(attach.len());
+                Ok(format!("Comment added to {} as {author}.{attached}", task.key()))
             })
             .await)
     }
@@ -1463,6 +1489,95 @@ mod tests {
 
             let full = result(&mut agent, "get_task", json!({ "id": task.key(), "with_images": true })).await;
             assert_eq!(full["content"][1], data_content(&png(1)), "{full}");
+        });
+    }
+
+    fn file(bytes: &[u8], name: &str) -> Value {
+        use base64::Engine;
+        json!({ "data": base64::engine::general_purpose::STANDARD.encode(bytes), "name": name })
+    }
+
+    #[test]
+    fn agents_attach_files_to_comments_and_tasks() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let notes = dir.path().join("notes.md");
+            std::fs::write(&notes, "# Notes\n").unwrap();
+            let files = json!([file(b"%PDF-1.7", "rapport.pdf"), { "path": notes }]);
+            let args = json!({ "id": "api#1", "body": "", "images": [data(&png(1))], "files": files });
+            let added = result(&mut agent, "add_comment", args).await;
+            assert_eq!(
+                added["content"][0]["text"],
+                "Comment added to api#1 as agent.\n1 image attached.\n2 files attached."
+            );
+            let store = home.store().unwrap();
+            let c = &store.list_comments(task.id).unwrap()[0];
+            let attached = store.list_attachments(task.id).unwrap();
+            let names: Vec<(&str, i64, Option<i64>)> =
+                attached.iter().map(|a| (a.name.as_str(), a.size, a.comment_id)).collect();
+            assert_eq!(names, [("rapport.pdf", 8, Some(c.id)), ("notes.md", 8, Some(c.id))]);
+            assert_eq!(std::fs::read(home.files().join(&attached[1].file)).unwrap(), b"# Notes\n");
+            assert_eq!(attached[0].computer, attachments::computer());
+            assert_eq!(store.list_images(task.id).unwrap()[0].comment_id, Some(c.id));
+
+            let args = json!({ "title": "Read", "project": "api", "files": [file(b"a,b\n", "data.csv")] });
+            let created = result(&mut agent, "create_task", args).await;
+            assert_eq!(created["content"][0]["text"], "Created api#2 in todo: Read\n1 file attached.");
+            let args = json!({ "id": "api#1", "images": [data(&png(2))], "files": [file(b"PK\x05\x06", "a.zip")] });
+            let updated = result(&mut agent, "update_task", args).await;
+            assert_eq!(updated["content"][0]["text"], "Updated api#1: Ship it\n1 image attached.\n1 file attached.");
+            let own = store.list_attachments(task.id).unwrap().pop().unwrap();
+            assert_eq!((own.name.as_str(), own.comment_id), ("a.zip", None));
+            assert_eq!(store.list_attachments(2).unwrap()[0].name, "data.csv");
+        });
+    }
+
+    #[test]
+    fn a_bad_file_is_refused_with_the_rest_of_the_call() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let page = dir.path().join("page.html");
+            std::fs::write(&page, "<html>").unwrap();
+            let refused_type = "attach a PDF, TXT, Markdown, CSV, JSON, log, ZIP, Word (.docx) or Excel (.xlsx) file";
+            for (bad, error) in [
+                (json!({ "data": "not base64!", "name": "a.pdf" }), "file data is not base64".to_string()),
+                (file(b"<html>", "a.pdf"), "the data is not a .pdf file".into()),
+                (file(b"<html>", "a.html"), refused_type.into()),
+                (json!({ "data": "JVBERi0=" }), "Each file needs data and name, or path.".into()),
+                (json!({ "path": page }), format!("{}: {refused_type}", page.display())),
+                (json!({ "path": dir.path().join("gone.txt") }), "cannot read ".into()),
+            ] {
+                let args = json!({ "id": "api#1", "body": "see", "images": [data(&png(1))], "files": [file(b"ok", "a.txt"), bad] });
+                let refused = result(&mut agent, "add_comment", args).await;
+                assert_eq!(refused["isError"], true);
+                assert!(refused["content"][0]["text"].as_str().unwrap().starts_with(&error), "{refused}");
+            }
+            let args = json!({ "id": "api#1", "status": "doing", "files": [file(b"", "a.txt")] });
+            assert_eq!(result(&mut agent, "update_task", args).await["content"][0]["text"], "the file is empty");
+            let store = home.store().unwrap();
+            assert!(
+                store.list_comments(task.id).unwrap().is_empty() && store.list_attachments(task.id).unwrap().is_empty()
+            );
+            assert_eq!(store.get_task(task.id).unwrap().status, "todo");
+            assert!(!home.files().exists() && !home.images().exists(), "nothing saved");
+        });
+    }
+
+    #[test]
+    fn over_http_files_come_as_data_not_paths() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let port = shared(home.clone()).await;
+            let notes = dir.path().join("notes.txt");
+            std::fs::write(&notes, "hi").unwrap();
+            let args = json!({ "id": task.key(), "body": "see", "files": [{ "path": notes }] });
+            let refused = post(port, "add_comment", call_message("add_comment", args, stateless(None))).await;
+            assert!(refused.contains("Over HTTP, send files as data and name, not path."), "{refused}");
+            let args = json!({ "id": task.key(), "body": "see", "files": [file(b"hi", "notes.txt")] });
+            let added = post(port, "add_comment", call_message("add_comment", args, stateless(None))).await;
+            assert!(added.contains("1 file attached."), "{added}");
         });
     }
 
