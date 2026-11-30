@@ -287,6 +287,26 @@ pub fn shown(home: &Home, attachments: Vec<Attachment>) -> Vec<Shown> {
         .collect()
 }
 
+/// `Files: #12 rapport.pdf (240 KB), #13 notes.md (2 KB)`, as `get_task` lists them.
+pub fn line<'a>(files: impl Iterator<Item = &'a Shown>) -> String {
+    let files: Vec<String> = files
+        .map(|f| {
+            let away = if f.here { "" } else { " (not here)" };
+            format!("#{} {} ({}){away}", f.id, f.name, size(f.size))
+        })
+        .collect();
+    if files.is_empty() { String::new() } else { format!("Files: {}", files.join(", ")) }
+}
+
+fn size(bytes: i64) -> String {
+    const MB: i64 = 1024 * 1024;
+    if bytes < MB {
+        format!("{} KB", ((bytes + 1023) / 1024).max(1))
+    } else {
+        format!("{:.1} MB", bytes as f64 / MB as f64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +352,15 @@ mod tests {
         let refused = save(&home, None, Some(&files), true).unwrap_err();
         assert_eq!(refused.to_string(), "the images and files are over 100 MB in all");
         assert!(!home.files().exists() && !home.images().exists(), "nothing saved");
+    }
+
+    #[test]
+    fn files_are_listed_in_one_short_line() {
+        let shown =
+            |id, size, here| Shown { id, comment_id: None, name: "a.pdf".into(), size, computer: "pc".into(), here };
+        let files = [shown(12, 240 * 1024, true), shown(13, 1, true), shown(14, 3 * 1024 * 1024 + 300_000, false)];
+        assert_eq!(line(files.iter()), "Files: #12 a.pdf (240 KB), #13 a.pdf (1 KB), #14 a.pdf (3.3 MB) (not here)");
+        assert_eq!(line(files[..0].iter()), "");
     }
 
     #[test]

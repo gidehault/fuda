@@ -824,6 +824,8 @@ fn task_detail(ctx: &Ctx, store: &Store, t: &Task) -> store::Result<String> {
     let hidden = store.hidden_properties()?;
     let comments = if shown(&hidden, "comments") { store.list_comments(t.id)? } else { Vec::new() };
     let images = if shown(&hidden, "images") { store.list_images(t.id)? } else { Vec::new() };
+    let files = attachments::shown(&ctx.home, store.list_attachments(t.id)?);
+    let files_of = |comment: Option<i64>| attachments::line(files.iter().filter(|f| f.comment_id == comment));
     let dir = &ctx.images;
     let paths = |comment: Option<i64>| -> Vec<String> {
         images.iter().filter(|i| i.comment_id == comment).map(|i| dir.join(&i.file).display().to_string()).collect()
@@ -864,6 +866,10 @@ fn task_detail(ctx: &Ctx, store: &Store, t: &Task) -> store::Result<String> {
     if !own.is_empty() {
         let _ = writeln!(out, "\nImages: {}", own.join(", "));
     }
+    let own = files_of(None);
+    if !own.is_empty() {
+        let _ = writeln!(out, "\n{own}");
+    }
     if !comments.is_empty() {
         let _ = writeln!(out, "\nComments ({}):", comments.len());
         for c in &comments {
@@ -872,6 +878,12 @@ fn task_detail(ctx: &Ctx, store: &Store, t: &Task) -> store::Result<String> {
             if !attached.is_empty() {
                 let sep = if c.body.is_empty() { "" } else { " " };
                 let _ = write!(out, "{sep}[images: {}]", attached.join(", "));
+            }
+            let attached = files_of(Some(c.id));
+            if !attached.is_empty() {
+                // A comment may be its files alone.
+                out.truncate(out.trim_end_matches(' ').len());
+                let _ = write!(out, "\n  {attached}");
             }
             out.push('\n');
         }
@@ -1530,6 +1542,32 @@ mod tests {
             let own = store.list_attachments(task.id).unwrap().pop().unwrap();
             assert_eq!((own.name.as_str(), own.comment_id), ("a.zip", None));
             assert_eq!(store.list_attachments(2).unwrap()[0].name, "data.csv");
+        });
+    }
+
+    #[test]
+    fn get_task_lists_files_and_says_which_are_not_here() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let big = [&b"%PDF-"[..], &vec![b'x'; 240 * 1024 - 5]].concat();
+            let args = json!({ "id": "api#1", "files": [file(&big, "rapport.pdf")] });
+            result(&mut agent, "update_task", args).await;
+            let args = json!({ "id": "api#1", "body": "", "files": [file(b"# Notes", "notes.md")] });
+            result(&mut agent, "add_comment", args).await;
+            let store = home.store().unwrap();
+            let gone = store.list_attachments(task.id).unwrap().remove(1).file;
+            std::fs::remove_file(home.files().join(gone)).unwrap();
+            let c = &store.list_comments(task.id).unwrap()[0];
+            let t = store.get_task(task.id).unwrap();
+            let (created, updated) = (short_time(&t.created_at), short_time(&t.updated_at));
+            let updated = if updated == created { String::new() } else { format!(", updated {updated}") };
+            let shown = format!(
+                "api#1 Ship it\nstatus: todo, created {created}{updated}\n\nFiles: #1 rapport.pdf (240 KB)\n\nComments (1):\n- agent, {}:\n  Files: #2 notes.md (1 KB) (not here)",
+                short_time(&c.created_at),
+            );
+            let got = result(&mut agent, "get_task", json!({ "id": "api#1" })).await;
+            assert_eq!(got["content"][0]["text"], shown);
         });
     }
 
