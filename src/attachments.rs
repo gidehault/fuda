@@ -15,6 +15,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use rmcp::model::{ContentBlock, ResourceContents};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 
 use crate::home::Home;
 use crate::images;
@@ -261,6 +262,22 @@ pub fn attached(n: usize) -> String {
         1 => "\n1 file attached.".into(),
         n => format!("\n{n} files attached."),
     }
+}
+
+/// On a computer that joined a shared board, the host can't read this computer's paths: the
+/// files go as data instead.
+pub fn inline_paths(args: Option<&mut Map<String, Value>>) -> Result<(), String> {
+    let Some(files) = args.and_then(|a| a.get_mut("files")).and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    for file in files {
+        if let Some(path) = file.get("path").and_then(Value::as_str) {
+            let (name, bytes) = read_path(path).map_err(|e| e.to_string())?;
+            check(&name, &bytes)?;
+            *file = json!({ "data": B64.encode(bytes), "name": name });
+        }
+    }
+    Ok(())
 }
 
 /// An attachment as the board shows it.

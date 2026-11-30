@@ -778,7 +778,10 @@ impl ServerHandler for Kanzo {
             let upstream = upstream.as_mut().expect("set above");
             let mut args = request.arguments;
             // Reads files, like the store work tools do on blocking threads.
-            let inlined = tokio::task::spawn_blocking(move || images::inline_paths(args.as_mut()).map(|()| args));
+            let inlined = tokio::task::spawn_blocking(move || {
+                images::inline_paths(args.as_mut())?;
+                attachments::inline_paths(args.as_mut()).map(|()| args)
+            });
             let args = match inlined.await.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
                 Ok(args) => args,
                 Err(e) => return Ok(reply(Err(e)).into()),
@@ -1678,6 +1681,41 @@ mod tests {
             let args = json!({ "id": task.key(), "body": "see", "files": [file(b"hi", "notes.txt")] });
             let added = post(port, "add_comment", call_message("add_comment", args, stateless(None))).await;
             assert!(added.contains("1 file attached."), "{added}");
+        });
+    }
+
+    #[test]
+    fn a_joined_board_sends_local_files_to_the_host_and_reads_them_back() {
+        block_on(async {
+            let (_host_dir, host, task) = board();
+            let port = shared(host.clone()).await;
+            let guest_dir = tempfile::tempdir().unwrap();
+            std::fs::write(guest_dir.path().join(share::FILE), format!("join 127.0.0.1:{port}\n")).unwrap();
+            let guest = Home::open(guest_dir.path().to_path_buf()).unwrap();
+            let mut agent = Agent::start(guest.clone(), guest_dir.path());
+            let report = guest_dir.path().join("report.pdf");
+            std::fs::write(&report, b"%PDF-1").unwrap();
+
+            let args = json!({ "id": task.key(), "body": "see", "files": [{ "path": report }] });
+            let added = result(&mut agent, "add_comment", args).await;
+            assert_eq!(added["content"][0]["text"], "Comment added to api#1 as agent.\n1 file attached.", "{added}");
+            let saved = host.store().unwrap().list_attachments(task.id).unwrap().remove(0);
+            assert_eq!(saved.name, "report.pdf");
+            assert_eq!(std::fs::read(host.files().join(&saved.file)).unwrap(), b"%PDF-1");
+            assert!(!guest.files().exists(), "saved on the host only");
+
+            let got = result(&mut agent, "get_attachment", json!({ "id": saved.id })).await;
+            let resource =
+                json!({ "uri": "fuda://files/1/report.pdf", "mimeType": "application/pdf", "blob": "JVBERi0x" });
+            assert_eq!(got["content"][1], json!({ "type": "resource", "resource": resource }), "{got}");
+
+            // A path the guest can't send is refused there, before the host is asked.
+            let page = guest_dir.path().join("page.html");
+            std::fs::write(&page, "<html>").unwrap();
+            let args = json!({ "id": task.key(), "body": "see", "files": [{ "path": page }] });
+            let refused = result(&mut agent, "add_comment", args).await;
+            assert_eq!(refused["isError"], true);
+            assert_eq!(host.store().unwrap().list_comments(task.id).unwrap().len(), 1);
         });
     }
 
