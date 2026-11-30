@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use rmcp::model::{ClientConfig, Implementation, ProtocolVersion, RequestMetaObject};
+use rmcp::model::{ClientConfig, ContentBlock, Implementation, ProtocolVersion, RequestMetaObject};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -26,8 +26,8 @@ pub const REPOS_HEADER: &str = "x-kanzo-repos";
 pub const IMAGES_HEADER: &str = "x-kanzo-images";
 pub const COMPUTER_HEADER: &str = "x-kanzo-computer";
 
-/// Larger than any image the board takes.
-const BODY_LIMIT: usize = 32 * 1024 * 1024;
+/// Larger than any image the board takes, even in base64 for MCP.
+const BODY_LIMIT: usize = 40 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Net {
@@ -379,7 +379,7 @@ impl Upstream {
         client: ClientConfig,
         name: &str,
         args: Option<Map<String, Value>>,
-    ) -> Result<String, String> {
+    ) -> Result<(String, Vec<ContentBlock>), String> {
         let init = json!({ "jsonrpc": "2.0", "id": 0, "method": "initialize", "params": client }).to_string();
         let initialized = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         let call =
@@ -410,7 +410,10 @@ impl Upstream {
             result["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>();
         let text = text.join("\n");
         self.fetch_images(&text).await;
-        if result["isError"] == true { Err(text) } else { Ok(text) }
+        // Images the host sends as content, like get_task's with_images.
+        let content = result["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "image");
+        let images = content.filter_map(|c| serde_json::from_value(c.clone()).ok()).collect();
+        if result["isError"] == true { Err(text) } else { Ok((text, images)) }
     }
 
     /// Names are their content's hash, so a copy never goes stale.

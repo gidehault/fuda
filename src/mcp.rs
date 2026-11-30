@@ -24,6 +24,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use crate::home::Home;
+use crate::images;
 use crate::share::{self, Net};
 use crate::store::{self, Error, Project, Store, Task, TaskPatch, short_time};
 
@@ -79,7 +80,10 @@ pub fn http_service(home: Home, shutdown: CancellationToken) -> StreamableHttpSe
     let images = home.images();
     let ctx =
         Arc::new(Ctx { home, cwd: None, repos: Vec::new(), remotes: Vec::new(), images, host: Default::default() });
-    let config = StreamableHttpServerConfig::default().disable_allowed_hosts().with_cancellation_token(shutdown);
+    let config = StreamableHttpServerConfig::default()
+        .disable_allowed_hosts()
+        .with_cancellation_token(shutdown)
+        .with_max_request_body_bytes(images::MCP_BODY_LIMIT);
     // rmcp makes a server per session, and for some requests; the tool list is built once.
     let tool_router = Kanzo::tools();
     StreamableHttpService::new(
@@ -241,6 +245,21 @@ struct TaskArgs {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct GetTaskArgs {
+    /// Like api#12.
+    #[schemars(with = "String")]
+    id: TaskKey,
+    /// Also send its images, up to 5.
+    with_images: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct GetImageArgs {
+    /// Like 6fec521a01297ab5.png.
+    file: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct CreateTaskArgs {
     title: String,
     /// Markdown.
@@ -257,6 +276,9 @@ struct CreateTaskArgs {
     priority: Option<String>,
     /// Tasks it waits on, like api#12.
     waits_on: Option<String>,
+    /// [{data: base64, mime}], or locally [{path}].
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    images: Option<Vec<images::Attached>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -285,6 +307,9 @@ struct UpdateTaskArgs {
     comment: Option<String>,
     /// Asks the user to look; the task's next move clears it.
     escalated: Option<bool>,
+    /// [{data: base64, mime}], or locally [{path}].
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    images: Option<Vec<images::Attached>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -296,6 +321,9 @@ struct AddCommentArgs {
     body: String,
     /// Defaults to your client's name.
     author: Option<String>,
+    /// [{data: base64, mime}], or locally [{path}].
+    #[schemars(with = "Option<Vec<serde_json::Value>>")]
+    images: Option<Vec<images::Attached>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -499,15 +527,37 @@ impl Kanzo {
     #[tool(description = "Show a task with its comments and image paths.")]
     async fn get_task(
         &self,
-        Parameters(args): Parameters<TaskArgs>,
+        Parameters(args): Parameters<GetTaskArgs>,
         ext: Extensions,
     ) -> Result<CallToolResult, ErrorData> {
-        Ok(self
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let found = sent.clone();
+        let mut result = self
             .run_for(&ext, move |ctx, store| {
                 let task = args.id.find(store)?;
+                if args.with_images == Some(true) && shown(&store.hidden_properties()?, "images") {
+                    let mut seen = HashSet::new();
+                    let files = store.list_images(task.id)?.into_iter().map(|i| i.file);
+                    let files = files.filter(|f| seen.insert(f.clone())).collect();
+                    *found.lock().unwrap() = images::contents(&ctx.home.images(), files);
+                }
                 task_detail(ctx, store, &task)
             })
-            .await)
+            .await;
+        if result.is_error != Some(true) {
+            result.content.append(&mut sent.lock().unwrap());
+        }
+        Ok(result)
+    }
+
+    #[tool(description = "Show an image from get_task.")]
+    async fn get_image(&self, Parameters(args): Parameters<GetImageArgs>) -> Result<CallToolResult, ErrorData> {
+        let dir = self.ctx.home.images();
+        let outcome = tokio::task::spawn_blocking(move || images::content(&dir, &args.file)).await;
+        Ok(match outcome.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
+            Ok(image) => CallToolResult::success(vec![image]),
+            Err(text) => reply(Err(text)),
+        })
     }
 
     #[tool(description = "Add a task, to todo unless you pass status.")]
@@ -516,14 +566,19 @@ impl Kanzo {
         Parameters(args): Parameters<CreateTaskArgs>,
         ext: Extensions,
     ) -> Result<CallToolResult, ErrorData> {
+        let local = self.ctx.cwd.is_some();
         Ok(self
             .run_for(&ext, move |ctx, store| {
-                let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on } = args;
+                let CreateTaskArgs { title, description, project, tags, status, human, priority, waits_on, images } =
+                    args;
                 let project = ctx.project(store, project.as_deref())?;
                 let status = status.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+                let files = images::save(&ctx.home.images(), images.as_deref(), local)?;
                 let patch = TaskPatch { description, status, tags, human, priority, waits_on, ..Default::default() };
                 let t = store.create_task_in(project.id, &title, patch)?;
-                Ok(format!("Created {} in {}: {}{}", t.key(), t.status, t.title, waits_note(store, &t)?))
+                files.iter().try_for_each(|f| store.add_image(t.id, f).map(drop))?;
+                let attached = images::attached(files.len());
+                Ok(format!("Created {} in {}: {}{}{attached}", t.key(), t.status, t.title, waits_note(store, &t)?))
             })
             .await)
     }
@@ -535,9 +590,11 @@ impl Kanzo {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let author = client_name(&context).unwrap_or_else(|| "agent".into());
+        let local = self.ctx.cwd.is_some();
         Ok(self
-            .run(move |_, store| {
+            .run(move |ctx, store| {
                 let before = args.id.find(store)?;
+                let files = images::save(&ctx.home.images(), args.images.as_deref(), local)?;
                 let status = args.status.map(|s| s.trim().to_ascii_lowercase());
                 let project = args.project.as_deref().map(str::trim).filter(|p| !p.is_empty());
                 let project_id = project.map(|p| store.find_project(p)).transpose()?.map(|p| p.id);
@@ -571,6 +628,8 @@ impl Kanzo {
                 if noted {
                     let _ = write!(out, "\nComment added as {author}.");
                 }
+                files.iter().try_for_each(|f| store.add_image(after.id, f).map(drop))?;
+                out.push_str(&images::attached(files.len()));
                 Ok(out)
             })
             .await)
@@ -584,11 +643,13 @@ impl Kanzo {
     ) -> Result<CallToolResult, ErrorData> {
         let client = client_name(&context);
         let author = args.author.filter(|a| !a.trim().is_empty()).or(client).unwrap_or_else(|| "agent".into());
+        let local = self.ctx.cwd.is_some();
         Ok(self
-            .run(move |_, store| {
+            .run(move |ctx, store| {
                 let task = args.id.find(store)?;
-                store.add_comment(task.id, &author, &args.body, &[])?;
-                Ok(format!("Comment added to {} as {author}.", task.key()))
+                let files = images::save(&ctx.home.images(), args.images.as_deref(), local)?;
+                store.add_comment(task.id, &author, &args.body, &files)?;
+                Ok(format!("Comment added to {} as {author}.{}", task.key(), images::attached(files.len())))
             })
             .await)
     }
@@ -659,8 +720,22 @@ impl ServerHandler for Kanzo {
             }
             let client = share::handshake(context.peer.peer_info().as_deref(), &context.meta);
             let upstream = upstream.as_mut().expect("set above");
-            let outcome = upstream.call(client, &request.name, request.arguments).await;
-            return Ok(reply(outcome).into());
+            let mut args = request.arguments;
+            // Reads files, like the store work tools do on blocking threads.
+            let inlined = tokio::task::spawn_blocking(move || images::inline_paths(args.as_mut()).map(|()| args));
+            let args = match inlined.await.unwrap_or_else(|e| Err(format!("internal error: {e}"))) {
+                Ok(args) => args,
+                Err(e) => return Ok(reply(Err(e)).into()),
+            };
+            return Ok(match upstream.call(client, &request.name, args).await {
+                Ok((text, images)) => {
+                    let mut result = reply(Ok(text));
+                    result.content.extend(images);
+                    result
+                }
+                Err(text) => reply(Err(text)),
+            }
+            .into());
         }
         self.tool_router.call(ToolCallContext::new(self, request, context)).await
     }
@@ -1201,15 +1276,194 @@ mod tests {
     }
 
     #[test]
-    fn update_task_takes_an_optional_comment_and_escalation_and_the_tool_list_keeps_ten_tools() {
+    fn update_task_takes_an_optional_comment_and_escalation_and_the_tool_list_keeps_eleven_tools() {
         let router = Kanzo::tools();
-        assert_eq!(router.map.len(), 10);
+        assert_eq!(router.map.len(), 11);
         let route = router.map.values().find(|r| r.attr.name == "update_task").unwrap();
         let schema = &route.attr.input_schema;
         assert_eq!(schema["properties"]["comment"]["type"], "string");
         assert_eq!(schema["properties"]["escalated"]["type"], "boolean");
         let required = schema["required"].as_array().unwrap();
         assert!(!required.iter().any(|r| r == "comment" || r == "escalated"));
+    }
+
+    /// A PNG's signature, then `n`, so each is a different image.
+    fn png(n: u8) -> Vec<u8> {
+        [&b"\x89PNG\r\n\x1a\n"[..], &[n]].concat()
+    }
+
+    fn data(bytes: &[u8]) -> Value {
+        use base64::Engine;
+        json!({ "data": base64::engine::general_purpose::STANDARD.encode(bytes), "mime": "image/png" })
+    }
+
+    /// The whole `result` of a tool call on stdio.
+    async fn result(agent: &mut Agent, name: &str, args: Value) -> Value {
+        agent.send(call_message(name, args, stateless(None))).await.unwrap()["result"].clone()
+    }
+
+    #[test]
+    fn agents_attach_images_and_get_them_back() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let shot = dir.path().join("shot.PNG");
+            std::fs::write(&shot, png(9)).unwrap();
+            let images = json!([data(&png(1)), { "path": shot }]);
+            let added =
+                result(&mut agent, "add_comment", json!({ "id": "api#1", "body": "see", "images": images })).await;
+            assert_eq!(added["content"][0]["text"], "Comment added to api#1 as agent.\n2 images attached.");
+            let store = home.store().unwrap();
+            let files: Vec<String> = store.list_images(task.id).unwrap().into_iter().map(|i| i.file).collect();
+            assert_eq!(files.len(), 2);
+            assert_eq!(std::fs::read(home.images().join(&files[1])).unwrap(), png(9));
+
+            // Images on the task itself, as when pasted into its description.
+            let args = json!({ "title": "Look", "project": "api", "images": [data(&png(2))] });
+            let created = result(&mut agent, "create_task", args).await;
+            assert_eq!(created["content"][0]["text"], "Created api#2 in todo: Look\n1 image attached.");
+            let args = json!({ "id": "api#1", "images": [data(&png(3)), data(&png(1))] });
+            let updated = result(&mut agent, "update_task", args).await;
+            assert_eq!(updated["content"][0]["text"], "Updated api#1: Ship it\n2 images attached.");
+
+            // Without with_images, the text alone, as before.
+            let path = |f: &str| home.images().join(f).display().to_string();
+            let own: Vec<String> =
+                store.list_images(task.id).unwrap().into_iter().skip(2).map(|i| path(&i.file)).collect();
+            let c = &store.list_comments(task.id).unwrap()[0];
+            let shown = format!(
+                "api#1 Ship it\nstatus: todo, created {}\n\nImages: {}\n\nComments (1):\n- agent, {}: see [images: {}, {}]",
+                short_time(&task.created_at),
+                own.join(", "),
+                short_time(&c.created_at),
+                path(&files[0]),
+                path(&files[1]),
+            );
+            let plain = result(&mut agent, "get_task", json!({ "id": "api#1" })).await;
+            assert_eq!(plain["content"].as_array().unwrap().len(), 1);
+            assert_eq!(plain["content"][0]["text"], shown);
+
+            // With it, each image once, then the same text first.
+            let full = result(&mut agent, "get_task", json!({ "id": "api#1", "with_images": true })).await;
+            let content = full["content"].as_array().unwrap();
+            assert_eq!(content[0]["text"], shown);
+            assert_eq!(content.len(), 4, "{full}");
+            assert!(content[1..].iter().all(|c| c["type"] == "image" && c["mimeType"] == "image/png"));
+            assert_eq!(content[1], data_content(&png(1)));
+        });
+    }
+
+    fn data_content(bytes: &[u8]) -> Value {
+        json!({ "type": "image", "data": data(bytes)["data"], "mimeType": "image/png" })
+    }
+
+    #[test]
+    fn get_task_sends_five_images_and_names_the_rest() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let images: Vec<Value> = (0..7).map(|n| data(&png(n))).collect();
+            result(&mut agent, "add_comment", json!({ "id": "api#1", "body": "", "images": images })).await;
+            let files: Vec<String> =
+                home.store().unwrap().list_images(task.id).unwrap().into_iter().map(|i| i.file).collect();
+            let full = result(&mut agent, "get_task", json!({ "id": "api#1", "with_images": true })).await;
+            let content = full["content"].as_array().unwrap();
+            assert_eq!(content.len(), 7);
+            assert_eq!(content[5], data_content(&png(4)));
+            assert_eq!(content[6]["text"], format!("2 more images: get_image {}, {}", files[5], files[6]));
+
+            let one = result(&mut agent, "get_image", json!({ "file": files[6] })).await;
+            assert_eq!(one["content"][0], data_content(&png(6)));
+            let whole = home.images().join(&files[6]).display().to_string();
+            assert_eq!(result(&mut agent, "get_image", json!({ "file": whole })).await["content"][0]["type"], "image");
+            for (file, error) in [
+                ("../kanzo.db", r#""kanzo.db" is not an image Fuda saved"#),
+                ("0123456789abcdef.svg", r#""0123456789abcdef.svg" is not an image Fuda saved"#),
+                ("0123456789abcdef.png", "No image 0123456789abcdef.png on this board."),
+            ] {
+                let refused = result(&mut agent, "get_image", json!({ "file": file })).await;
+                assert_eq!(
+                    (refused["isError"].clone(), refused["content"][0]["text"].clone()),
+                    (json!(true), json!(error))
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn a_bad_image_is_refused_with_the_rest_of_the_call() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let mut agent = Agent::start(home.clone(), dir.path());
+            let jpeg_named_png = json!({ "data": data(&[0xff, 0xd8, 0xff])["data"], "mime": "image/png" });
+            for (image, error) in [
+                (json!({ "data": "not base64!", "mime": "image/png" }), "image data is not base64"),
+                (jpeg_named_png, "the data is not image/png"),
+                (
+                    json!({ "data": data(&png(1))["data"], "mime": "image/svg+xml" }),
+                    "paste a PNG, JPEG, GIF or WebP image",
+                ),
+                (json!({ "data": data(&png(1))["data"] }), "paste a PNG, JPEG, GIF or WebP image"),
+                (json!({ "mime": "image/png" }), "Each image needs data and mime, or path."),
+                (json!({ "path": "/nowhere/x.txt" }), "/nowhere/x.txt is not a PNG, JPEG, GIF or WebP file"),
+            ] {
+                let args = json!({ "id": "api#1", "body": "see", "images": [data(&png(2)), image] });
+                let refused = result(&mut agent, "add_comment", args).await;
+                assert_eq!(
+                    (refused["isError"].clone(), refused["content"][0]["text"].clone()),
+                    (json!(true), json!(error))
+                );
+            }
+            let args = json!({ "id": "api#1", "status": "doing", "images": [{ "data": "", "mime": "image/png" }] });
+            assert_eq!(result(&mut agent, "update_task", args).await["content"][0]["text"], "the image is empty");
+            let store = home.store().unwrap();
+            assert!(store.list_comments(task.id).unwrap().is_empty() && store.list_images(task.id).unwrap().is_empty());
+            assert_eq!(store.get_task(task.id).unwrap().status, "todo");
+            assert!(!home.images().exists(), "nothing saved");
+        });
+    }
+
+    #[test]
+    fn over_http_images_come_as_data_not_paths() {
+        block_on(async {
+            let (dir, home, task) = board();
+            let port = shared(home.clone()).await;
+            let shot = dir.path().join("shot.png");
+            std::fs::write(&shot, png(1)).unwrap();
+            let args = json!({ "id": task.key(), "body": "see", "images": [{ "path": shot }] });
+            let refused = post(port, "add_comment", call_message("add_comment", args, stateless(None))).await;
+            assert!(refused.contains("Over HTTP, send images as data and mime, not path."), "{refused}");
+
+            let args = json!({ "id": task.key(), "body": "see", "images": [data(&png(1))] });
+            let added = post(port, "add_comment", call_message("add_comment", args, stateless(None))).await;
+            assert!(added.contains("1 image attached."), "{added}");
+            let args = json!({ "id": task.key(), "with_images": true });
+            let got = post(port, "get_task", call_message("get_task", args, stateless(None))).await;
+            assert!(got.contains(r#"{"type":"image","data":"iVBORw0KGgoB","mimeType":"image/png"}"#), "{got}");
+        });
+    }
+
+    #[test]
+    fn a_joined_board_sends_local_images_to_the_host_and_back() {
+        block_on(async {
+            let (_host_dir, host, task) = board();
+            let port = shared(host.clone()).await;
+            let guest_dir = tempfile::tempdir().unwrap();
+            std::fs::write(guest_dir.path().join(share::FILE), format!("join 127.0.0.1:{port}\n")).unwrap();
+            let guest = Home::open(guest_dir.path().to_path_buf()).unwrap();
+            let mut agent = Agent::start(guest.clone(), guest_dir.path());
+            let shot = guest_dir.path().join("shot.png");
+            std::fs::write(&shot, png(1)).unwrap();
+
+            let args = json!({ "id": task.key(), "body": "see", "images": [{ "path": shot }] });
+            let added = result(&mut agent, "add_comment", args).await;
+            assert_eq!(added["content"][0]["text"], "Comment added to api#1 as agent.\n1 image attached.", "{added}");
+            let file = host.store().unwrap().list_images(task.id).unwrap().remove(0).file;
+            assert_eq!(std::fs::read(host.images().join(&file)).unwrap(), png(1));
+
+            let full = result(&mut agent, "get_task", json!({ "id": task.key(), "with_images": true })).await;
+            assert_eq!(full["content"][1], data_content(&png(1)), "{full}");
+        });
     }
 
     #[test]

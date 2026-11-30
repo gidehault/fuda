@@ -1,5 +1,6 @@
 mod export;
 mod home;
+mod images;
 mod mcp;
 mod push;
 mod service;

@@ -23,7 +23,7 @@
 > cargo install --git https://github.com/gidehault/fuda
 > ```
 >
-> **Fork additions** (see the [roadmap](docs/fork/ROADMAP.md)): webhooks on events (done); planned: full images through MCP and in comments, file attachments, custom columns.
+> **Fork additions** (see the [roadmap](docs/fork/ROADMAP.md)): webhooks on events (done); images through MCP: agents attach them and get them back as images (done); planned: file attachments, custom columns.
 
 Kanzo is a kanban board in your browser and an MCP server in one 4.7 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
 
