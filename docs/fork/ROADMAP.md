@@ -158,6 +158,23 @@ de neuf, les images restent des fichiers de `images/` que `sync` et `share` gèr
 
 ## Phase 3 : pièces jointes (PDF et autres fichiers)
 
+**Fait** (branche `fork/attachments`, PR #5). Décisions : liste blanche pdf, txt, md, csv,
+json, log, zip, docx, xlsx, l'extension du nom devant correspondre au contenu (signature
+`%PDF-` ou `PK`, UTF-8 sans NUL pour le texte) ; 25 Mo max par fichier ; `fuda sync` ne
+transporte que les fichiers de 5 Mo au plus, les autres restent sur la machine qui les a
+reçus (colonne `computer`) et l'UI le dit. Table séparée `fuda_attachments` plutôt que des
+colonnes sur `images` : la table amont reste intacte, les images gardent leur circuit, et
+Kanzo amont ignore simplement la nouvelle table. Fichiers dans `files/`, nommés
+`<hash16>.<ext>`. Téléchargement par id (`GET /files/{id}`), car un même contenu peut être
+joint sous deux noms : toujours en `Content-Disposition: attachment`, avec
+`Content-Security-Policy: sandbox` et `nosniff`. MCP : `files: [{path} | {data, name}]` sur
+`add_comment`, `create_task` et `update_task`, ligne `Files:` dans `get_task` (sortie
+inchangée sans pièce jointe), nouvel outil `get_attachment { id }` qui renvoie une ressource
+MCP (douze outils). Partage : un board rejoint relaie les ressources de l'hôte et envoie les
+`path` en base64. Limites connues : un fichier envoyé mais jamais rattaché reste sur disque
+(comme les images amont) ; en stdio, `get_attachment` échoue au-delà d'environ 12 Mo (limite
+de 16 Mo par message de rmcp).
+
 **Décisions ouvertes**
 - Types autorisés. Proposition : liste blanche (pdf, txt, md, csv, json, log, zip, docx, xlsx)
   plutôt que « tout », pour la sécurité (fichiers servis par le board).

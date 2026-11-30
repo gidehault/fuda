@@ -23,7 +23,9 @@
 > cargo install --git https://github.com/gidehault/fuda
 > ```
 >
-> **Fork additions** (see the [roadmap](docs/fork/ROADMAP.md)): webhooks on events (done); images through MCP: agents attach them and get them back as images (done); planned: file attachments, custom columns.
+> **Fork additions** (see the [roadmap](docs/fork/ROADMAP.md)): webhooks on events (done); images through MCP: agents attach them and get them back as images (done); file attachments (done); planned: custom columns.
+>
+> **File attachments:** attach PDF, TXT, Markdown, CSV, JSON, log, ZIP, Word (.docx) or Excel (.xlsx) files, up to 25 MB each, to a task or a comment: with the paperclip or by dropping them in the task panel, and they download under their original name. Agents pass them in `files` on `add_comment`, `create_task` and `update_task`, see them listed in `get_task`, and read one with `get_attachment`. `fuda sync` carries files up to 5 MB; bigger ones stay on the computer they were attached on, and the board says so.
 
 Kanzo is a kanban board in your browser and an MCP server in one 4.7 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
 
