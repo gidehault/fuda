@@ -8,10 +8,12 @@
 //! A child module of `store` (see the `#[path]` there), so it reaches the store's private
 //! connection and `write` without changing a line of Kanzo's code.
 
+use std::collections::HashMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 
-use super::{BACKLOG, Comment, Error, ImagesOf, Result, STATUSES, Store, check_image, clean_author};
+use super::{BACKLOG, Comment, DONE, Error, ImagesOf, NOW, Result, STATUSES, Store, check_image, clean_author, tasks};
 
 /// Append-only, like `MIGRATIONS`: never edit one after release.
 pub const FORK_MIGRATIONS: &[&str] = &[
@@ -573,6 +575,43 @@ impl Store {
 
 /// Where the board's own columns sit; added ones go between them, `position` apart by one.
 const COLUMN_STEP: i64 = 1000;
+/// Keeps the board readable, and each gap between own columns far from full.
+const MAX_ADDED: usize = 20;
+const LABEL_MAX: usize = 40;
+const KEY_MAX: usize = 32;
+const WIP_MAX: i64 = 999;
+
+/// A column as Settings and the board's headers show it.
+#[derive(Debug, Clone, Serialize)]
+pub struct Column {
+    /// What `tasks.status` holds; never changes.
+    pub key: String,
+    /// None shows the key, as the board always did.
+    pub label: Option<String>,
+    /// `#rrggbb`; none is the column's usual color.
+    pub color: Option<String>,
+    /// Shown, never enforced.
+    pub wip: Option<i64>,
+    /// Added to the board: it can move and be deleted. The board's own columns keep their
+    /// place and their role for agents.
+    pub custom: bool,
+    /// The board's tasks in it, in every project and all of done.
+    pub count: i64,
+}
+
+/// For `add_column`, which needs `label`, and `update_column`, which changes what is set.
+#[derive(Debug, Default)]
+pub struct ColumnPatch {
+    /// "" gives one of the board's own columns its usual name back.
+    pub label: Option<String>,
+    /// `#rrggbb`; "" clears it.
+    pub color: Option<String>,
+    /// 0 clears it.
+    pub wip: Option<i64>,
+    /// The column it comes after, from todo to the one before done; only an added column moves.
+    /// Without it, a new column goes just before done.
+    pub after: Option<String>,
+}
 
 /// The place of one of the board's own columns: backlog, then todo, doing, review and done.
 fn own_position(key: &str) -> Option<i64> {
@@ -599,6 +638,263 @@ pub(super) fn with_columns(c: &Connection, mut statuses: Vec<String>) -> Vec<Str
         statuses.insert(at.unwrap_or(statuses.len()), key);
     }
     statuses
+}
+
+/// The board's columns as they are in the database now, not when the store opened.
+fn column_order(c: &Connection) -> Result<Vec<String>> {
+    let backlog = c
+        .query_row("SELECT value FROM meta WHERE key = 'backlog'", [], |r| r.get::<_, String>(0))
+        .optional()?
+        .is_some_and(|v| v == "1");
+    Ok(with_columns(c, backlog.then_some(BACKLOG).into_iter().chain(STATUSES).map(String::from).collect()))
+}
+
+/// Where a column placed after `after` goes in `order`; without `after`, just before done.
+fn after_index(order: &[String], after: Option<&str>) -> Result<usize> {
+    let Some(after) = after.map(str::trim).filter(|a| !a.is_empty()) else {
+        return Ok(order.iter().position(|k| k == DONE).unwrap_or(order.len()));
+    };
+    if after == BACKLOG || after == DONE {
+        return Err(Error::Invalid(format!("an added column goes between todo and done, so not after {after}")));
+    }
+    order.iter().position(|k| k == after).map(|i| i + 1).ok_or_else(|| unknown_column(after, order))
+}
+
+fn unknown_column(key: &str, order: &[String]) -> Error {
+    Error::Invalid(format!("no column {key:?}; use one of: {}", order.join(", ")))
+}
+
+/// Numbers the added columns 1, 2, … after the own column before them, as `order` places them.
+fn place_added(c: &Connection, order: &[String]) -> Result<()> {
+    let mut update = c.prepare("UPDATE fuda_columns SET position = ?1 WHERE key = ?2 AND position IS NOT ?1")?;
+    let (mut base, mut rank) = (0, 0);
+    for key in order {
+        match own_position(key) {
+            Some(p) => (base, rank) = (p, 0),
+            None => {
+                rank += 1;
+                update.execute(params![base + rank, key])?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn column_list(c: &Connection) -> Result<Vec<Column>> {
+    let mut counts: HashMap<String, i64> = c
+        .prepare("SELECT status, count(*) FROM tasks GROUP BY status")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    type Set = (Option<String>, Option<String>, Option<i64>);
+    let mut set: HashMap<String, Set> = c
+        .prepare("SELECT key, label, color, wip FROM fuda_columns")?
+        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?))))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(column_order(c)?
+        .into_iter()
+        .map(|key| {
+            let (label, color, wip) = set.remove(&key).unwrap_or_default();
+            let count = counts.remove(&key).unwrap_or(0);
+            Column { custom: own_position(&key).is_none(), key, label, color, wip, count }
+        })
+        .collect())
+}
+
+/// Trimmed, one line; none when empty.
+fn clean_label(label: &str) -> Result<Option<String>> {
+    let label = label.trim();
+    if label.chars().count() > LABEL_MAX || label.chars().any(char::is_control) {
+        return Err(Error::Invalid(format!("a column's name is one line of at most {LABEL_MAX} characters")));
+    }
+    Ok((!label.is_empty()).then(|| label.to_string()))
+}
+
+/// `#rrggbb`, which the page puts in its style as it is; none when empty.
+fn clean_color(color: &str) -> Result<Option<String>> {
+    let color = color.trim();
+    if color.is_empty() {
+        return Ok(None);
+    }
+    let hex = color.strip_prefix('#').filter(|h| h.len() == 6 && h.chars().all(|ch| ch.is_ascii_hexdigit()));
+    match hex {
+        Some(_) => Ok(Some(color.to_ascii_lowercase())),
+        None => Err(Error::Invalid(format!("not a color: {color:?}; use #rrggbb"))),
+    }
+}
+
+fn clean_wip(wip: i64) -> Result<Option<i64>> {
+    match wip {
+        0 => Ok(None),
+        1..=WIP_MAX => Ok(Some(wip)),
+        _ => Err(Error::Invalid(format!("a WIP limit is from 1 to {WIP_MAX}, or 0 for none"))),
+    }
+}
+
+/// The key of a new column named `label`: lowercase letters without accents, digits and dashes.
+fn column_key(label: &str) -> String {
+    let mut key = String::new();
+    for ch in label.chars().flat_map(char::to_lowercase) {
+        let ch = match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' => 'a',
+            'è' | 'é' | 'ê' | 'ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' => 'i',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            'ñ' => 'n',
+            ch => ch,
+        };
+        if ch.is_ascii_alphanumeric() {
+            key.push(ch);
+        } else if !key.is_empty() && !key.ends_with('-') {
+            key.push('-');
+        }
+    }
+    key.truncate(KEY_MAX);
+    key.trim_end_matches('-').to_string()
+}
+
+impl Store {
+    /// The board's columns in order, with what Settings set on them.
+    pub fn columns(&self) -> Result<Vec<Column>> {
+        column_list(&self.conn)
+    }
+
+    fn column(&self, key: &str) -> Result<Column> {
+        column_list(&self.conn)?
+            .into_iter()
+            .find(|col| col.key == key)
+            .ok_or_else(|| Error::NotFound(format!("no column {key:?}")))
+    }
+
+    /// Its key comes from its label, and stays when the label changes.
+    pub fn add_column(&self, patch: ColumnPatch) -> Result<Column> {
+        let label = clean_label(patch.label.as_deref().unwrap_or(""))?
+            .ok_or_else(|| Error::Invalid("a column needs a name".into()))?;
+        let key = column_key(&label);
+        if key.is_empty() {
+            return Err(Error::Invalid("a column's name needs a letter or a digit".into()));
+        }
+        let color = patch.color.as_deref().map(clean_color).transpose()?.flatten();
+        let wip = patch.wip.map(clean_wip).transpose()?.flatten();
+        self.write(|c| {
+            let mut order = column_order(c)?;
+            if own_position(&key).is_some() || order.contains(&key) {
+                return Err(Error::Invalid(format!("there is already a column {key:?}")));
+            }
+            if order.iter().filter(|k| own_position(k).is_none()).count() >= MAX_ADDED {
+                return Err(Error::Invalid(format!("a board has at most {MAX_ADDED} added columns")));
+            }
+            let at = after_index(&order, patch.after.as_deref())?;
+            order.insert(at, key.clone());
+            c.execute(
+                "INSERT INTO fuda_columns (key, label, position, color, wip) VALUES (?1, ?2, 0, ?3, ?4)",
+                params![key, label, color, wip],
+            )?;
+            place_added(c, &order)
+        })?;
+        self.column(&key)
+    }
+
+    pub fn update_column(&self, key: &str, patch: ColumnPatch) -> Result<Column> {
+        let own = own_position(key);
+        let after = patch.after.as_deref().map(str::trim);
+        if own.is_some() && after.is_some() {
+            return Err(Error::Invalid(format!("{key} keeps its place; only added columns move")));
+        }
+        if after == Some(key) {
+            return Err(Error::Invalid("a column can't go after itself".into()));
+        }
+        let label = patch.label.as_deref().map(clean_label).transpose()?;
+        if own.is_none() && label == Some(None) {
+            return Err(Error::Invalid("an added column needs a name".into()));
+        }
+        let color = patch.color.as_deref().map(clean_color).transpose()?;
+        let wip = patch.wip.map(clean_wip).transpose()?;
+        self.write(|c| {
+            let mut order = column_order(c)?;
+            if !order.iter().any(|k| k == key) {
+                return Err(Error::NotFound(format!("no column {key:?}")));
+            }
+            if let Some(position) = own {
+                c.execute(
+                    "INSERT INTO fuda_columns (key, position) VALUES (?1, ?2) ON CONFLICT(key) DO NOTHING",
+                    params![key, position],
+                )?;
+            }
+            c.execute(
+                "UPDATE fuda_columns SET label = iif(?2, ?3, label), color = iif(?4, ?5, color), wip = iif(?6, ?7, wip)
+                 WHERE key = ?1",
+                params![
+                    key,
+                    label.is_some(),
+                    label.flatten(),
+                    color.is_some(),
+                    color.flatten(),
+                    wip.is_some(),
+                    wip.flatten()
+                ],
+            )?;
+            if let Some(after) = after {
+                order.retain(|k| k != key);
+                let at = after_index(&order, Some(after))?;
+                order.insert(at, key.to_string());
+                place_added(c, &order)?;
+            }
+            Ok(())
+        })?;
+        self.column(key)
+    }
+
+    /// Deletes an added column, after moving its tasks, from every project, to the end of `to`
+    /// in their order, as a move would (one task.moved each, escalation cleared). Webhooks for
+    /// moves into it are turned off rather than left to hear of nothing. Says how many moved.
+    pub fn delete_column(&self, key: &str, to: Option<&str>) -> Result<usize> {
+        if own_position(key).is_some() {
+            return Err(Error::Invalid(format!("{key} is one of the board's own columns; it can't be deleted")));
+        }
+        let to = to.map(str::trim).filter(|t| !t.is_empty());
+        self.write(|c| {
+            let order = column_order(c)?;
+            if !order.iter().any(|k| k == key) {
+                return Err(Error::NotFound(format!("no column {key:?}")));
+            }
+            let ids: Vec<i64> = c
+                .prepare("SELECT id FROM tasks WHERE status = ?1 ORDER BY position, id")?
+                .query_map([key], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            match to {
+                Some(to) if to == key => {
+                    return Err(Error::Invalid(format!("the tasks can't move to {key}, the column being deleted")));
+                }
+                Some(to) if !order.iter().any(|k| k == to) => {
+                    let others: Vec<String> = order.into_iter().filter(|k| k != key).collect();
+                    return Err(unknown_column(to, &others));
+                }
+                Some(to) => {
+                    let mut position = Self::end_of_column(c, to, 0)?;
+                    let mut update = c.prepare(&format!(
+                        "UPDATE tasks SET status = ?1, position = ?2, escalated = 0, updated_at = {NOW} WHERE id = ?3"
+                    ))?;
+                    for id in &ids {
+                        update.execute(params![to, position, id])?;
+                        position += 1.0;
+                    }
+                }
+                None if !ids.is_empty() => {
+                    let n = ids.len() as i64;
+                    return Err(Error::Invalid(format!(
+                        "{key} holds {n} {}; choose a column to move them to",
+                        tasks(n)
+                    )));
+                }
+                None => {}
+            }
+            c.execute("UPDATE fuda_webhooks SET enabled = 0 WHERE status_to = ?1 AND enabled", [key])?;
+            c.execute("DELETE FROM fuda_columns WHERE key = ?1", [key])?;
+            Ok(ids.len())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -953,5 +1249,223 @@ mod tests {
         assert!(update.unwrap_err().to_string().contains("no such column"));
         s.conn.execute("UPDATE tasks SET status = 'qa' WHERE id = ?1", [t.id]).unwrap();
         s.conn.execute("UPDATE tasks SET title = 'kept' WHERE id = ?1", [t.id]).unwrap();
+    }
+
+    fn column(label: &str, after: Option<&str>) -> ColumnPatch {
+        ColumnPatch { label: Some(label.into()), after: after.map(String::from), ..Default::default() }
+    }
+
+    fn status(s: &str) -> TaskPatch {
+        TaskPatch { status: Some(s.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn an_added_column_takes_tasks_and_agents_keep_to_theirs() {
+        let (dir, s) = store();
+        let qa = s.add_column(column("QA", Some("review"))).unwrap();
+        assert_eq!((qa.key.as_str(), qa.label.as_deref(), qa.custom, qa.count), ("qa", Some("QA"), true, 0));
+        let s = reopen(&dir);
+        assert_eq!(s.statuses(), ["todo", "doing", "review", "qa", "done"]);
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "check", "").unwrap();
+        assert_eq!(s.update_task(t.id, status("qa")).unwrap().status, "qa");
+        assert_eq!(s.create_task_in(p.id, "new", status("qa")).unwrap().status, "qa");
+        assert_eq!(s.move_task(t.id, "done", None).unwrap().status, "done");
+        s.create_task(p.id, "next", "").unwrap();
+        let next = s.next_task(None).unwrap().unwrap();
+        assert_eq!((next.title.as_str(), next.status.as_str()), ("next", "doing"));
+        assert!(s.create_task_in(p.id, "x", status("nope")).unwrap_err().to_string().contains("qa"));
+    }
+
+    #[test]
+    fn added_columns_go_between_todo_and_done_in_the_order_asked() {
+        let (dir, s) = store();
+        s.add_column(column("QA", Some("review"))).unwrap();
+        assert_eq!(s.add_column(column("Prêt à livrer !", None)).unwrap().key, "pret-a-livrer", "before done");
+        s.add_column(column("Spec", Some("todo"))).unwrap();
+        s.add_column(column("Design", Some("todo"))).unwrap();
+        assert_eq!(
+            reopen(&dir).statuses(),
+            ["todo", "design", "spec", "doing", "review", "qa", "pret-a-livrer", "done"]
+        );
+        s.update_column("spec", ColumnPatch { after: Some("qa".into()), ..Default::default() }).unwrap();
+        s.update_column("pret-a-livrer", ColumnPatch { after: Some("doing".into()), ..Default::default() }).unwrap();
+        assert_eq!(
+            reopen(&dir).statuses(),
+            ["todo", "design", "doing", "pret-a-livrer", "review", "qa", "spec", "done"]
+        );
+        let keys: Vec<String> = s.columns().unwrap().into_iter().map(|c| c.key).collect();
+        assert_eq!(keys, reopen(&dir).statuses());
+
+        s.set_backlog(true).unwrap();
+        assert_eq!(reopen(&dir).statuses()[..3], ["backlog", "todo", "design"]);
+    }
+
+    #[test]
+    fn the_boards_own_columns_keep_their_place_and_role_but_take_a_name() {
+        let (dir, s) = store();
+        let doing = s
+            .update_column(
+                "doing",
+                ColumnPatch {
+                    label: Some(" En cours ".into()),
+                    wip: Some(3),
+                    color: Some("#3B82F6".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            (doing.label.as_deref(), doing.wip, doing.color.as_deref(), doing.custom),
+            (Some("En cours"), Some(3), Some("#3b82f6"), false)
+        );
+        let s = reopen(&dir);
+        assert_eq!(s.statuses(), STATUSES, "a name changes no key");
+        let p = s.create_project("api", "", None).unwrap();
+        s.create_task(p.id, "t", "").unwrap();
+        assert_eq!(s.next_task(None).unwrap().unwrap().status, "doing");
+        let doing = s
+            .update_column("doing", ColumnPatch { label: Some(String::new()), wip: Some(0), ..Default::default() })
+            .unwrap();
+        assert_eq!(
+            (doing.label, doing.wip, doing.color.as_deref()),
+            (None, None, Some("#3b82f6")),
+            "what isn't patched stays"
+        );
+
+        for key in ["todo", "doing", "review", "done", "backlog"] {
+            assert!(s.delete_column(key, Some("todo")).unwrap_err().to_string().contains("can't be deleted"), "{key}");
+        }
+        let after = |a: &str| ColumnPatch { after: Some(a.into()), ..Default::default() };
+        assert!(s.update_column("review", after("todo")).unwrap_err().to_string().contains("keeps its place"));
+        s.add_column(column("QA", None)).unwrap();
+        for bad in ["done", "backlog", "qa", "nope"] {
+            assert!(s.update_column("qa", after(bad)).is_err(), "{bad}");
+            assert!(bad == "qa" || s.add_column(column("Other", Some(bad))).is_err(), "{bad}");
+        }
+        assert!(matches!(s.update_column("backlog", ColumnPatch::default()), Err(Error::NotFound(_))), "off");
+        assert!(matches!(s.update_column("nope", ColumnPatch::default()), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn a_new_column_needs_a_good_name_color_and_limit() {
+        let (_dir, s) = store();
+        s.add_column(column("QA", None)).unwrap();
+        for (label, color, wip) in [
+            ("", None, None),
+            ("  ", None, None),
+            ("!!!", None, None),
+            ("qa", None, None),
+            ("Todo", None, None),
+            ("Backlog", None, None),
+            ("two\nlines", None, None),
+            (&"x".repeat(41)[..], None, None),
+            ("Ok", Some("red"), None),
+            ("Ok", Some("#12345g"), None),
+            ("Ok", None, Some(-1)),
+            ("Ok", None, Some(1000)),
+        ] {
+            let patch = ColumnPatch { label: Some(label.into()), color: color.map(String::from), wip, after: None };
+            assert!(matches!(s.add_column(patch), Err(Error::Invalid(_))), "{label:?} {color:?} {wip:?}");
+        }
+        assert!(matches!(
+            s.update_column("qa", ColumnPatch { label: Some(String::new()), ..Default::default() }),
+            Err(Error::Invalid(_))
+        ));
+        assert_eq!(s.add_column(column(&"long ".repeat(8), None)).unwrap().key.len(), 32);
+        for i in 2..MAX_ADDED {
+            s.add_column(column(&format!("c{i}"), None)).unwrap();
+        }
+        assert!(s.add_column(column("one more", None)).unwrap_err().to_string().contains("at most"));
+    }
+
+    #[test]
+    fn deleting_a_column_moves_its_tasks_where_asked() {
+        let (dir, s) = store();
+        s.add_column(column("QA", Some("review"))).unwrap();
+        let s = reopen(&dir);
+        let (api, web) = (s.create_project("api", "", None).unwrap(), s.create_project("web", "", None).unwrap());
+        let review = s.create_task_in(api.id, "already", status("review")).unwrap();
+        let a = s.create_task_in(api.id, "a", status("qa")).unwrap();
+        let b = s.create_task_in(web.id, "b", status("qa")).unwrap();
+        s.update_task(b.id, TaskPatch { escalated: Some(true), ..Default::default() }).unwrap();
+        s.move_task(b.id, "qa", Some(a.id)).unwrap();
+
+        let err = s.delete_column("qa", None).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)) && err.to_string().contains("holds 2 tasks"), "{err}");
+        assert!(s.delete_column("qa", Some("qa")).is_err());
+        assert!(s.delete_column("qa", Some("backlog")).unwrap_err().to_string().contains("no column \"backlog\""));
+        assert!(matches!(s.delete_column("nope", Some("todo")), Err(Error::NotFound(_))));
+        assert_eq!(s.get_task(a.id).unwrap().status, "qa", "a refusal moves nothing");
+
+        let moved_before: i64 =
+            s.conn.query_row("SELECT count(*) FROM events WHERE kind = 'task.moved'", [], |r| r.get(0)).unwrap();
+        assert_eq!(s.delete_column("qa", Some("review")).unwrap(), 2);
+        let tasks = s.list_tasks(None, Some("review")).unwrap();
+        let titles: Vec<&str> = tasks.iter().map(|t| t.title.as_str()).collect();
+        assert_eq!(titles, ["already", "b", "a"], "at the end, in their order");
+        assert!(!s.get_task(b.id).unwrap().escalated, "a move ends the escalation");
+        assert!(s.get_task(a.id).unwrap().updated_at >= review.updated_at);
+        let moves: Vec<(String, String)> = s
+            .conn
+            .prepare("SELECT status_from, status_to FROM events WHERE kind = 'task.moved' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .skip(moved_before as usize)
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(moves, [("qa".to_string(), "review".to_string()), ("qa".into(), "review".into())]);
+        assert_eq!(reopen(&dir).statuses(), STATUSES);
+
+        s.add_column(column("Empty", None)).unwrap();
+        assert_eq!(s.delete_column("empty", None).unwrap(), 0, "an empty column needs nowhere to send tasks");
+    }
+
+    #[test]
+    fn a_store_opened_before_a_column_went_cannot_put_tasks_in_it() {
+        let (dir, s) = store();
+        s.add_column(column("QA", None)).unwrap();
+        let stale = reopen(&dir);
+        let p = s.create_project("api", "", None).unwrap();
+        let t = s.create_task(p.id, "t", "").unwrap();
+        s.delete_column("qa", None).unwrap();
+        // A store opened before the column went still lists it, but the database refuses.
+        let err = stale.create_task_in(p.id, "late", status("qa")).unwrap_err();
+        assert!(matches!(&err, Error::Invalid(m) if m == "no such column; reload the board"), "{err}");
+        assert!(matches!(stale.update_task(t.id, status("qa")), Err(Error::Invalid(_))));
+        assert_eq!(s.get_task(t.id).unwrap().status, "todo");
+    }
+
+    #[test]
+    fn deleting_a_column_turns_off_its_webhooks() {
+        let (dir, s) = store();
+        s.add_column(column("QA", None)).unwrap();
+        let s = reopen(&dir);
+        let into = |status: &str| WebhookPatch { status_to: Some(status.into()), ..hook("https://example.com/h") };
+        let qa = s.add_webhook(into("qa"), "mac").unwrap();
+        let review = s.add_webhook(into("review"), "mac").unwrap();
+        let any = s.add_webhook(hook("https://example.com/all"), "mac").unwrap();
+        s.delete_column("qa", None).unwrap();
+        let qa = s.webhook(qa.id).unwrap();
+        assert!(!qa.enabled, "not left waiting for a column that is gone");
+        assert_eq!(qa.status_to.as_deref(), Some("qa"), "nor widened to every column");
+        assert!(s.webhook(review.id).unwrap().enabled && s.webhook(any.id).unwrap().enabled);
+    }
+
+    #[test]
+    fn a_columns_count_is_the_whole_boards() {
+        let (dir, s) = store();
+        s.add_column(column("QA", None)).unwrap();
+        let s = reopen(&dir);
+        let (api, web) = (s.create_project("api", "", None).unwrap(), s.create_project("web", "", None).unwrap());
+        s.create_task_in(api.id, "a", status("qa")).unwrap();
+        s.create_task_in(web.id, "b", status("qa")).unwrap();
+        for i in 0..60 {
+            s.create_task_in(api.id, &format!("d{i}"), status("done")).unwrap();
+        }
+        let counts: Vec<(String, i64)> = s.columns().unwrap().into_iter().map(|c| (c.key, c.count)).collect();
+        let want = [("todo", 0), ("doing", 0), ("review", 0), ("qa", 2), ("done", 60)];
+        assert_eq!(counts, want.map(|(k, n)| (k.to_string(), n)));
     }
 }
