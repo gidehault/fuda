@@ -208,18 +208,20 @@ impl Home {
         self.dir.join("files")
     }
 
-    /// The same image can be attached in several places, and is stored once.
+    /// The same image can be attached in several places, and is stored once. So are other files.
     pub fn deleting_images<T>(
         &self,
         store: &Store,
         of: ImagesOf,
         delete: impl FnOnce() -> store::Result<T>,
     ) -> store::Result<T> {
+        let attached = store.attachment_files(&of)?;
         let files = store.image_files(of)?;
         let deleted = delete()?;
         for file in store.unused_images(files)? {
             let _ = fs::remove_file(self.images().join(file));
         }
+        crate::attachments::remove_unused(&self.files(), store, attached)?;
         Ok(deleted)
     }
 
@@ -417,6 +419,33 @@ mod tests {
         assert!(!home.config.listen.is_loopback());
         assert_eq!(home.config.port, DEFAULT_PORT);
         assert!(!home.config_aside().exists());
+    }
+
+    #[test]
+    fn deleting_removes_the_files_nothing_else_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Home::open(tmp.path().to_path_buf()).unwrap();
+        let s = home.store().unwrap();
+        let p = s.create_project("api", "", None).unwrap();
+        let (t, u) = (s.create_task(p.id, "t", "").unwrap(), s.create_task(p.id, "u", "").unwrap());
+        let save = |bytes: &[u8], ext| {
+            let path = crate::attachments::write(&home.files(), ext, bytes).unwrap();
+            path.file_name().unwrap().to_str().unwrap().to_string()
+        };
+        let (only, shared) = (save(b"%PDF-only", "pdf"), save(b"shared", "txt"));
+        let attach = |task, file: &str, name: &str| {
+            let f = crate::attachments::saved(&home, file, name).unwrap();
+            s.add_attachment(task, None, &f).unwrap()
+        };
+        attach(t.id, &only, "only.pdf");
+        attach(t.id, &shared, "a.txt");
+        attach(u.id, &shared, "b.txt");
+
+        home.deleting_images(&s, ImagesOf::Task(t.id), || s.delete_task(t.id)).unwrap();
+        assert!(!home.files().join(&only).exists());
+        assert!(home.files().join(&shared).exists(), "u still uses it");
+        home.deleting_images(&s, ImagesOf::Project(p.id), || s.delete_project("api")).unwrap();
+        assert!(!home.files().join(&shared).exists());
     }
 
     #[test]
