@@ -23,9 +23,11 @@
 > cargo install --git https://github.com/gidehault/fuda
 > ```
 >
-> **Fork additions** (see the [roadmap](docs/fork/ROADMAP.md)): webhooks on events (done); images through MCP: agents attach them and get them back as images (done); file attachments (done); planned: custom columns.
+> **Fork additions** (see the [roadmap](docs/fork/ROADMAP.md)): webhooks on events (done); images through MCP: agents attach them and get them back as images (done); file attachments (done); custom columns (done).
 >
 > **File attachments:** attach PDF, TXT, Markdown, CSV, JSON, log, ZIP, Word (.docx) or Excel (.xlsx) files, up to 25 MB each, to a task or a comment: with the paperclip or by dropping them in the task panel, and they download under their original name. Agents pass them in `files` on `add_comment`, `create_task` and `update_task`, see them listed in `get_task`, and read one with `get_attachment`. `fuda sync` carries files up to 5 MB; bigger ones stay on the computer they were attached on, and the board says so.
+>
+> **Custom columns:** in Settings, under Columns, add columns like QA between `todo` and `done`, move them, and delete them; a column that still holds tasks moves them first to a column you pick, in every project. Any column, the board's own included, takes a name (rename `doing` to "In progress"), a color and a WIP limit. The limit is a guide: the header shows the whole board's count against it, like `3/2`, in red once it's past, and nothing is ever refused. `todo`, `doing`, `review` and `done` keep their role for agents (`next_task` takes from `todo` and moves to `doing`, escalation goes to `review`, waiting tasks wait for `done`) and their place; agents leave added columns alone. Each column has a key that never changes, the name at creation in lowercase (`qa`): `status:qa` finds its tasks, agents move tasks there with `status: "qa"`, and once columns are added `list_projects` ends with a `Columns:` line naming every key. Columns follow the board through `fuda sync` and sharing; only the computer with the board changes them.
 
 Kanzo is a kanban board in your browser and an MCP server in one 4.7 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
 
@@ -131,7 +133,7 @@ One `update_task` call moves a task and saves its `comment`, signed with the age
 
 ## Park ideas in a backlog
 
-Turn on Backlog in Settings for a column agents leave alone, until you move its tasks to `todo`.
+Turn on Backlog in Settings, under Columns, for a column agents leave alone, until you move its tasks to `todo`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/backlog-dark.jpg">

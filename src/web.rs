@@ -24,6 +24,8 @@ use crate::{sync, update};
 
 #[path = "attachments_web.rs"]
 mod attachments_web;
+#[path = "columns_web.rs"]
+mod columns_web;
 #[path = "webhooks_web.rs"]
 mod webhooks_web;
 
@@ -248,6 +250,7 @@ fn router(home: Home, guard: Arc<Guard>, shutdown: CancellationToken, push: Arc<
         .merge(notifications)
         .merge(attachments_web::routes())
         .merge(webhooks_web::routes())
+        .merge(columns_web::routes())
         .merge(agents)
         .layer(Extension(guard.clone()))
         .layer(middleware::from_fn_with_state(guard, protect))
@@ -644,6 +647,7 @@ struct BoardQuery {
 #[derive(Serialize)]
 struct Board {
     changes: String,
+    columns: Vec<store::Column>,
     done_hidden: usize,
     events_kept: i64,
     hidden_properties: Vec<String>,
@@ -667,6 +671,7 @@ async fn board(State(home): Shared, Query(q): Query<BoardQuery>) -> Response {
         }
         Ok(Board {
             changes: change_token(h, s)?,
+            columns: s.columns()?,
             done_hidden,
             events_kept: s.events_kept()?,
             hidden_properties: s.hidden_properties()?,
