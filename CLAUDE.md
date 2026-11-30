@@ -11,7 +11,10 @@ Base du fork : `upstream/main` @ `d0b7dd5` (2026-11-28, v0.4.2 + #88/#89/#90).
 ## Remotes
 
 - `upstream` → https://github.com/emanuele-em/kanzo (lecture seule, pour récupérer les correctifs)
-- `origin` → **à créer** par l'utilisateur (son propre dépôt GitHub). Ne pas pousser ailleurs.
+- `origin` → https://github.com/gidehault/fuda, un vrai fork GitHub de Kanzo. Ne pas pousser ailleurs.
+  Une PR ouverte depuis ce fork vise par défaut le dépôt parent : toujours passer
+  `--repo gidehault/fuda --base main` (ou l'équivalent), jamais `emanuele-em/kanzo`.
+- `gidehault/fuda-archive` : l'ancien dépôt, d'avant le fork GitHub. Il garde les PR #2 à #6 des phases 0 à 4.
 
 ## Avant de commencer
 
