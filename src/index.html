@@ -216,6 +216,7 @@ header .repo-link .icon svg { width: 14px; height: 14px; }
   margin: 0; padding: 14px 16px 10px; display: flex; align-items: center; gap: 8px;
 }
 .column h2 .count { color: var(--faint); font-weight: 400; }
+.column h2 .count.over { color: var(--danger); font-weight: 600; }
 .status-icon { display: inline-flex; flex: none; }
 .status-icon svg { width: 14px; height: 14px; display: block; }
 .column h2 .collapse {
@@ -508,6 +509,24 @@ a.label:hover .name, a.label:focus-visible .name { text-decoration: underline; }
 .settings-pane .btn:disabled { opacity: .6; cursor: default; }
 .setting { display: flex; align-items: center; gap: 16px; padding-top: 12px; border-top: 1px solid var(--border); }
 .setting .text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+#column-settings { display: flex; flex-direction: column; gap: 12px; }
+#column-settings + h3 { margin-top: 12px; }
+.column-setting { gap: 10px; align-items: flex-start; }
+.column-setting > .status-icon { margin-top: 9px; }
+.column-setting .text { gap: 6px; }
+.column-setting input[type=number] { width: 4.5em; }
+.column-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.column-meta .mono { color: var(--faint); font-size: 12px; }
+.column-meta .swatches { display: flex; gap: 4px; }
+.column-meta .swatch {
+  width: 15px; height: 15px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center; color: #fff;
+}
+.column-meta .swatch .icon svg { width: 11px; height: 11px; stroke-width: 3; }
+.column-tools { display: flex; flex: none; }
+.column-tools .ghost { width: 30px; height: 30px; padding: 6px; border-radius: 8px; color: var(--muted); }
+.column-tools .ghost:disabled { opacity: .3; cursor: default; }
+.column-delete { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; color: var(--muted); }
+.column-delete .btn { padding: 5px 12px; }
 .setting .text span { color: var(--muted); font-size: 13px; }
 label.setting { cursor: pointer; }
 .setting.disabled, .popover form.disabled { opacity: .5; cursor: default; }
@@ -719,6 +738,9 @@ html:not(.ready) aside { visibility: hidden; }
           <span class="text">Events kept<span>Recent changes /api/events remembers for services</span></span>
           <input class="field" type="number" id="settings-events-kept" min="100" max="100000" step="100" style="width:7em" aria-label="Events kept">
         </label>
+        <h3>Columns</h3>
+        <p>Rename, color or add columns. Agents keep to todo, doing, review and done; search and agents use the key under each name.</p>
+        <div id="column-settings"></div>
         <h3>Task properties</h3>
         <p>Turn one off to hide it on the board and leave it out of what agents get. Nothing is deleted.</p>
       </section>

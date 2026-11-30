@@ -15,7 +15,9 @@ if (!HTMLFormElement.prototype.requestSubmit) {
 }
 
 const $ = (sel, root = document) => root.querySelector(sel);
-const STATUS_COLORS = ["#8a8a83", "#3b82f6", "#e8a317", "#2f9e44", "#ae3ec9", "#e8590c"];
+// By key, so each of the board's own columns keeps its color whatever columns are added
+// between them. An added column takes the color picked for it, or the neutral gray.
+const STATUS_COLORS = { backlog: "#8a8a83", todo: "#8a8a83", doing: "#3b82f6", review: "#e8a317", done: "#2f9e44" };
 
 const state = {
   project: "all",
@@ -246,9 +248,24 @@ function statusStep(status) {
   return i < 0 ? 0 : i - statuses.indexOf("todo");
 }
 
+// The board's columns in order. A board on an older version sends only its statuses.
+const plainColumn = (key) => ({ key, label: null, color: null, wip: null, custom: false, count: 0 });
+function boardColumns() {
+  const { columns, statuses } = state.board;
+  return columns || statuses.map(plainColumn);
+}
+
+function columnOf(status) {
+  return (state.board && boardColumns().find((c) => c.key === status)) || plainColumn(status);
+}
+
+// What people see of a status: its column's name. Agents and `status:` keep the key.
+function statusLabel(status) {
+  return columnOf(status).label || tr(status);
+}
+
 function statusColor(status) {
-  const i = state.board ? statusStep(status) : 0;
-  return STATUS_COLORS[Math.max(i, 0) % STATUS_COLORS.length];
+  return columnOf(status).color || STATUS_COLORS[status] || STATUS_COLORS.todo;
 }
 
 function statusIcon(status) {
@@ -736,14 +753,15 @@ function renderColumns() {
   columns.style.display = "";
 
   // Build the columns once per layout so a refresh never wipes a half-typed task.
-  const layout = statuses.join(",") + "|" + state.project;
+  const layout = JSON.stringify(boardColumns().map((c) => [c.key, c.label, c.color, c.wip])) + "|" + state.project;
   if (state.layout !== layout) {
     state.layout = layout;
     columns.replaceChildren(...statuses.map((status) => {
       const collapsible = status === "backlog" || status === "done";
       const col = el("section", { class: "column", "data-status": status },
-        el("h2", {},
-          statusIcon(status), tr(status),
+        // A name someone typed is shown as typed.
+        el("h2", { style: columnOf(status).label ? "text-transform:none" : null },
+          statusIcon(status), statusLabel(status),
           el("span", { class: "count" }),
           collapsible ? el("button", { class: "collapse", onclick: (e) => { e.stopPropagation(); setCollapsed(status, !isCollapsed(status)); } }) : null),
         el("div", { class: "cards" }),
@@ -753,7 +771,7 @@ function renderColumns() {
       return col;
     }));
     showCollapsed();
-    $("#bulk-status").replaceChildren(el("option", { value: "", hidden: true }, "Move to…"), ...statuses.map((s) => el("option", { value: s }, s)));
+    $("#bulk-status").replaceChildren(el("option", { value: "", hidden: true }, "Move to…"), ...statuses.map((s) => el("option", { value: s }, statusLabel(s))));
   }
 
   // During a drag the DOM is being moved by hand; refresh once it ends.
@@ -777,7 +795,13 @@ function renderColumns() {
       const mine = tasks.filter((t) => t.status === status && (!humanOnly || t.human));
       const last = status === statuses[statuses.length - 1];
       const count = mine.length + (!last || filtered ? 0 : hiddenDone);
-      col.querySelector("h2 .count").textContent = count ? String(count) : "";
+      // A WIP limit counts the whole board's tasks in the column, whatever is shown.
+      const { wip, count: total } = columnOf(status);
+      const shown = col.querySelector("h2 .count");
+      shown.textContent = wip ? `${total}/${wip}` : count ? String(count) : "";
+      shown.classList.toggle("over", !!wip && total > wip);
+      if (wip) shown.title = tr("{0} on the whole board, for a limit of {1}", plural(total, "task"), wip);
+      else shown.removeAttribute("title");
       col.querySelector(".cards").replaceChildren(...(last && more ? [more] : []), ...mine.map((t) => card(t, all)));
     }
   }
@@ -821,7 +845,8 @@ function renderList(tasks, all, more) {
   }
   const names = group === "tags" ? [...groups.keys()].sort((a, b) => !a - !b || a.localeCompare(b)) : [...groups.keys()];
   $("#list").replaceChildren(...names.flatMap((g) => !groups.get(g).length ? [] : [
-    group ? el("h2", { style: group === "status" ? "text-transform:capitalize" : null }, g || (group === "priority" ? tr("No priority") : "No tag"), el("span", { class: "count" }, String(groups.get(g).length))) : null,
+    group ? el("h2", { style: group === "status" && !columnOf(g).label ? "text-transform:capitalize" : null },
+               group === "status" ? statusLabel(g) : g || (group === "priority" ? tr("No priority") : "No tag"), el("span", { class: "count" }, String(groups.get(g).length))) : null,
     ...groups.get(g).map((t) => card(t, all, true)),
   ]).filter(Boolean), ...(more ? [more] : []));
 }
@@ -1068,7 +1093,7 @@ function showCollapsed() {
     // to the left one.
     const left = status === "backlog";
     button.replaceChildren(icon(collapsed !== left ? "expand" : "collapse"));
-    button.title = collapsed ? tr("Show {0}", tr(status)) : tr("Collapse {0}", tr(status));
+    button.title = collapsed ? tr("Show {0}", statusLabel(status)) : tr("Collapse {0}", statusLabel(status));
     button.setAttribute("aria-label", button.title);
   }
   columns.style.gridTemplateColumns = cols.map((c) => (c.classList.contains("collapsed") ? "48px" : "minmax(260px, 1fr)")).join(" ");
@@ -1430,7 +1455,7 @@ async function refreshTask() {
   showDesc();
   const status = $("#p-status");
   const statuses = state.board ? state.board.statuses : [task.status];
-  status.replaceChildren(...statuses.map((s) => el("option", { value: s }, s)));
+  status.replaceChildren(...statuses.map((s) => el("option", { value: s }, statusLabel(s))));
   if (!statuses.includes(task.status)) status.append(el("option", { value: task.status }, task.status));
   status.value = task.status;
   $("#p-human").checked = task.human;
@@ -1832,7 +1857,7 @@ async function findWaits() {
                                                                      onmousedown: (e) => { e.preventDefault(); pickWait(t); } },
       el("span", { class: "mono" }, `#${t.id}`),
       el("span", { class: "title" }, t.title),
-      el("span", { class: "meta" }, t.status))));
+      el("span", { class: "meta" }, statusLabel(t.status)))));
     if (!waitResults.length) list.append(el("span", { class: "note" }, "No tasks match."));
     list.hidden = false;
     $("#p-waits").setAttribute("aria-expanded", "true");
@@ -1940,7 +1965,7 @@ async function runSearch() {
         el("span", { class: "meta" },
           t.comments ? el("span", { class: "comments", title: plural(t.comments, "comment") },
                           icon("comment"), String(t.comments)) : null,
-          el("span", { class: "mono" }, key(t)), t.status))),
+          el("span", { class: "mono" }, key(t)), statusLabel(t.status)))),
       ...(results.length ? [] : [el("div", { class: "note" }, q ? tr("No tasks match.") : tr("No tasks yet."))]));
     highlight("search", $("#search-results"), wordsOf(q));
   } catch (err) { toast(err.message); }
@@ -2362,6 +2387,7 @@ $("#settings").addEventListener("click", toggleSettingsMenu);
 function openSettings(section = "board") {
   closeMenu();
   $("#settings-backlog").checked = state.board?.statuses.includes("backlog") ?? false;
+  if (state.board) renderColumnSettings();
   // A board on an older version sends no events_kept.
   $("#settings-events-kept").value = state.board?.events_kept ?? 1000;
   $("#settings-notify-row").hidden = !canNotify();
@@ -2411,10 +2437,10 @@ for (const [dialog, close] of [[$("#project-dialog"), hideNewProject], [$("#sear
 async function saveSetting(box, fields) {
   try {
     await api("PATCH", "/settings", fields);
-    loadBoard();
+    await loadBoard();
   } catch (err) { box.checked = !box.checked; toast(err.message); }
 }
-$("#settings-backlog").addEventListener("change", (e) => saveSetting(e.target, { backlog: e.target.checked }));
+$("#settings-backlog").addEventListener("change", (e) => saveSetting(e.target, { backlog: e.target.checked }).then(renderColumnSettings));
 $("#settings-events-kept").addEventListener("change", async (e) => {
   try {
     await api("PATCH", "/settings", { events_kept: Number(e.target.value) });
@@ -2443,6 +2469,78 @@ $('.settings-pane[data-section="board"]').append(...["Description", "Priority", 
 }
 $("#settings-update").addEventListener("click", checkForUpdates);
 
+// The board's columns, set up on the computer with the board: the API refuses the others.
+// Drawn when Settings opens and after each change, so polling never wipes a half-typed name.
+function renderColumnSettings() {
+  const box = $("#column-settings");
+  const note = (text) => box.replaceChildren(el("p", {}, text));
+  if (state.on === "shared") return note(tr("This computer joined a shared board: set up its columns on the computer that shares it."));
+  if (!state.board.columns) return note(tr("Update this board's computer to change its columns."));
+  const columns = state.board.columns;
+  const change = async (method, path, body) => {
+    try {
+      const out = await api(method, path, body, "local");
+      await loadBoard();
+      return out;
+    } catch (err) { toast(err.message); return null; } finally { renderColumnSettings(); }
+  };
+  const patch = (c, body) => change("PATCH", `/columns/${encodeURIComponent(c.key)}`, body);
+  // Inside the board's own range: an added column never goes before todo or after done.
+  const movable = (c, i) => c.custom ? [columns[i - 1].key !== "todo", columns[i + 1].key !== "done"] : [false, false];
+  const row = (c, i) => {
+    const usual = STATUS_COLORS[c.key] || STATUS_COLORS.todo;
+    const swatch = (hex, title) => {
+      const current = hex === usual ? !c.color : c.color === hex;
+      return el("button", { type: "button", class: "swatch", style: `background:${hex}`, title, "aria-label": title,
+                            "aria-pressed": String(current), onclick: () => patch(c, { color: hex === usual ? "" : hex }) },
+        current ? icon("check") : null);
+    };
+    const name = el("input", { class: "field", value: c.label || "", placeholder: tr(c.key), "aria-label": tr("Column name"),
+                               maxlength: "40", autocomplete: "off",
+                               onchange: (e) => patch(c, { label: e.target.value.trim() }) });
+    const wip = el("input", { class: "field", type: "number", min: "0", max: "999", value: c.wip || "", placeholder: "WIP",
+                              title: tr("WIP limit, shown but never enforced"), "aria-label": tr("WIP limit"),
+                              onchange: (e) => patch(c, { wip: Number(e.target.value) || 0 }) });
+    const [up, down] = movable(c, i);
+    const arrow = (text, ok, after, title) => el("button", { type: "button", class: "ghost", title, "aria-label": title,
+                                                          disabled: !ok, onclick: () => patch(c, { after }) }, text);
+    const moved = el("div", { class: "column-delete", hidden: true });
+    const remove = async () => {
+      if (!c.count) {
+        if (await ask(tr("Delete the column {0}?", statusLabel(c.key)), { yes: tr("Delete") })) change("DELETE", `/columns/${encodeURIComponent(c.key)}`);
+        return;
+      }
+      const to = el("select", { class: "field", style: "width:auto", "aria-label": tr("Column") },
+        ...columns.filter((o) => o.key !== c.key).map((o) => el("option", { value: o.key }, statusLabel(o.key))));
+      moved.replaceChildren(el("span", {}, tr("Move its {0} to", plural(c.count, "task"))), to,
+        el("button", { type: "button", class: "btn danger", onclick: () =>
+          change("DELETE", `/columns/${encodeURIComponent(c.key)}?to=${encodeURIComponent(to.value)}`) }, tr("Delete")),
+        el("button", { type: "button", class: "btn", onclick: () => { moved.hidden = true; } }, tr("Cancel")));
+      moved.hidden = false;
+      to.focus();
+    };
+    return el("div", { class: "setting column-setting" },
+      statusIcon(c.key),
+      el("span", { class: "text" }, name,
+        el("span", { class: "column-meta" }, el("span", { class: "mono", title: tr("Its key, for status: in search and for agents") }, `status:${c.key}`),
+          el("span", { class: "swatches", role: "group", "aria-label": tr("Color") },
+            swatch(usual, tr("Usual color")), ...Object.entries(PROJECT_COLORS).filter(([, hex]) => hex !== usual).map(([n, hex]) => swatch(hex, tr(n))))),
+        moved),
+      wip,
+      // The board's own columns keep their place and can't be deleted.
+      el("span", { class: "column-tools", style: c.custom ? null : "visibility:hidden" },
+        arrow("↑", up, up && columns[i - 2].key, tr("Move up")),
+        arrow("↓", down, down && columns[i + 1].key, tr("Move down")),
+        el("button", { type: "button", class: "ghost", title: tr("Delete column"), "aria-label": tr("Delete column"), disabled: !c.custom, onclick: remove }, icon("trash"))));
+  };
+  const label = el("input", { class: "field", style: "flex:1;width:auto", placeholder: tr("New column, as QA"), "aria-label": tr("New column"), maxlength: "40", autocomplete: "off" });
+  box.replaceChildren(...columns.map(row),
+    el("form", { class: "row", onsubmit: async (e) => {
+      e.preventDefault();
+      if (label.value.trim() && await change("POST", "/columns", { label: label.value.trim() })) $("#column-settings form input").focus();
+    } }, label, el("button", { class: "btn", type: "submit" }, tr("Add column"))));
+}
+
 // The board's webhooks, set up on the computer with the board: the API refuses the others.
 async function loadWebhooks() {
   const box = $("#webhooks");
@@ -2467,7 +2565,7 @@ async function loadWebhooks() {
   const row = (w) => el("div", { class: "setting" },
     el("span", { class: "text" }, el("b", { style: "font-weight:500;overflow-wrap:anywhere" }, w.url),
       el("span", {}, [w.kinds.length ? w.kinds.join(", ") : tr("All events"), w.project || tr("All projects"),
-                      w.status_to && tr("only to {0}", tr(w.status_to))].filter(Boolean).join(" · "))),
+                      w.status_to && tr("only to {0}", statusLabel(w.status_to))].filter(Boolean).join(" · "))),
     el("button", { class: "btn", type: "button", onclick: async (e) => {
       e.target.disabled = true;
       try {
@@ -2493,7 +2591,7 @@ async function loadWebhooks() {
   const select = (label, first, values) => el("select", { class: "field", style: "width:auto", "aria-label": label },
     el("option", { value: "" }, first), ...values.map(([v, text]) => el("option", { value: v }, text)));
   const project = select(tr("Project"), tr("All projects"), projectsOf("local").map((p) => [p.slug, p.name || p.slug]));
-  const column = select(tr("Column"), tr("Any column"), (state.board?.statuses || []).map((st) => [st, tr(st)]));
+  const column = select(tr("Column"), tr("Any column"), (state.board?.statuses || []).map((st) => [st, statusLabel(st)]));
   const form = el("form", { style: "display:flex;flex-direction:column;gap:12px", onsubmit: async (e) => {
     e.preventDefault();
     const hook = { url: url.value, kinds: boxes.filter((b) => b.checked).map((b) => b.value),
