@@ -1,9 +1,9 @@
 [package]
 name = "fuda"
-version = "0.4.2"
+version = "0.4.3"
 edition = "2024"
 rust-version = "1.89"
-description = "Self-hosted kanban for humans and agents. One 4.7 MB binary, starts in 3 ms, zero setup. A fork of Kanzo."
+description = "Self-hosted kanban for humans and agents. One 5.0 MB binary, starts in 3 ms, zero setup. A fork of Kanzo."
 license = "AGPL-3.0-only"
 repository = "https://github.com/gidehault/fuda"
 homepage = "https://github.com/gidehault/fuda"
@@ -23,7 +23,7 @@ dirs = "7.0.0"
 if-addrs = "0.15.0"
 # Already built in by other crates; tells which lock errors mean "no locks here".
 libc = "0.2.191"
-rmcp = { version = "=3.11.0", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
+rmcp = { version = "=3.12.0", features = ["server", "transport-io", "transport-streamable-http-server", "macros"] }
 rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }

@@ -27,6 +27,17 @@ pub fn newer(version: &str) -> bool {
     parts(version) > parts(CURRENT)
 }
 
+/// Always None: nothing but a rebuild from source updates Fuda.
+pub fn updated_by() -> Option<&'static str> {
+    None
+}
+
+/// The program itself: without Homebrew, no other path follows an update.
+#[cfg(unix)]
+pub fn lasting(exe: PathBuf) -> PathBuf {
+    exe
+}
+
 pub fn install() -> Result<PathBuf, String> {
     Err(NO_RELEASES.into())
 }
@@ -87,7 +98,7 @@ pub struct Exe {
 #[cfg(unix)]
 impl Exe {
     pub fn current() -> Option<Exe> {
-        let path = std::env::current_exe().ok()?;
+        let path = lasting(std::env::current_exe().ok()?);
         let stamp = stamp(&path)?;
         Some(Exe { path, stamp })
     }

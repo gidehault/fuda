@@ -6,7 +6,7 @@ qui sert le board web et un serveur MCP. Le fork ajoute quatre fonctionnalités 
 n'a pas : voir [`docs/fork/ROADMAP.md`](docs/fork/ROADMAP.md), qui est la source de vérité
 du travail à faire.
 
-Base du fork : `upstream/main` @ `d0b7dd5` (2026-11-28, v0.4.2 + #88/#89/#90).
+Base du fork : `upstream/main` @ `27d698c` (2026-11-30, v0.4.3 + #96/#97), fusionné dans `main`.
 
 ## Remotes
 

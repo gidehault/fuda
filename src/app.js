@@ -184,6 +184,8 @@ const ICONS = {
   comment: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
   paperclip: '<path d="m16 6-8.414 8.586a2 2 0 0 0 2.829 2.829l8.414-8.586a4 4 0 1 0-5.657-5.657l-8.379 8.551a6 6 0 1 0 8.485 8.485l8.379-8.551"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
+  archive: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8"/><path d="M10 12h4"/>',
+  restore: '<rect width="20" height="5" x="2" y="3" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h2"/><path d="M20 8v11a2 2 0 0 1-2 2h-2"/><path d="m9 15 3-3 3 3"/><path d="M12 12v9"/>',
   share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>',
 };
 
@@ -241,6 +243,11 @@ function projectColor(slug, board) {
 
 function projectsOf(board) {
   return (board === state.on ? state.board?.projects : state.other?.projects) || [];
+}
+
+// The rule of Project::out_of_sight in store.rs: archived, with no open task.
+function outOfSight(p) {
+  return p.archived_at && !p.open;
 }
 
 function statusStep(status) {
@@ -455,6 +462,8 @@ function setProject(slug, board = state.on) {
   if (board === "shared" && !state.joined) board = "local";
   if (board !== state.on) {
     if (state.task) closeTask();
+    // A project's menu acts on the board on screen, so it can't outlive it.
+    if ($(".nav .menu-open")) closeMenu();
     // The board on screen becomes the other one in the sidebar, until each reloads.
     state.other = state.board && { projects: state.board.projects, changes: state.changes };
     state.on = board;
@@ -506,20 +515,32 @@ function renderNav() {
       el("span", { class: "name" }, name),
       el("span", { class: "count" }, String(count)));
   // The board on screen's projects can be changed from here; the other's once it is on screen.
-  const item = (board) => (p) => renaming && renaming.slug === p.slug && board === state.on
+  // One in the Archived group keeps its menu, for Restore, but is not dragged: the group has no order.
+  const item = (board, archived) => (p) => renaming && renaming.slug === p.slug && board === state.on
     ? el("div", { class: "item renaming" }, icon("folder", projectColor(p.slug, board)), renaming.input)
     : board !== state.on ? el("div", { class: "item" }, link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))))
-    : el("div", { class: "item" + (state.menu === p.slug ? " menu-open" : ""), draggable: "true", "data-slug": p.slug },
+    : el("div", { class: "item" + (state.menu === p.slug ? " menu-open" : ""), draggable: !archived && "true", "data-slug": !archived && p.slug },
     link(board, p.slug, p.name, p.open, icon("folder", projectColor(p.slug, board))),
     el("button", { class: "more", title: tr("More"), "aria-label": tr("More for {0}", p.name), "aria-haspopup": "menu",
                    onclick: (e) => toggleProjectMenu(p, e.currentTarget) }, icon("more")));
   const all = (board, projects) => link(board, "all", tr("All projects"), projects.reduce((n, p) => n + p.open, 0), icon("board"));
+  // An Archived group is closed on each page load; a redraw keeps it as the user left it.
+  const opened = new Set([...$("#nav").querySelectorAll("details.archived[open]")].map((d) => d.dataset.board));
+  // A board's projects, then its Archived group if some are out of sight.
+  const list = (board, projects) => {
+    const archived = projects.filter(outOfSight);
+    return [
+      ...projects.filter((p) => !outOfSight(p)).map(item(board)),
+      ...(archived.length ? [el("details", { class: "archived", "data-board": board, open: opened.has(board) },
+        el("summary", { title: tr("Archived") }, el("span", { class: "name" }, tr("Archived"))), ...archived.map(item(board, true)))] : []),
+    ];
+  };
   if (!state.joined) {
     const { projects } = state.board;
     $("#nav").replaceChildren(
       all("local", projects),
-      ...(projects.length ? [el("div", { class: "label" }, tr("Projects"))] : []),
-      ...projects.map(item("local")),
+      ...(projects.some((p) => !outOfSight(p)) ? [el("div", { class: "label" }, tr("Projects"))] : []),
+      ...list("local", projects),
     );
     return;
   }
@@ -528,13 +549,13 @@ function renderNav() {
   $("#nav").replaceChildren(
     el("div", { class: "label board-label", title: tr("This computer") }, icon("laptop"), el("span", { class: "board-name" }, tr("This computer"))),
     all("local", local),
-    ...local.map(item("local")),
+    ...list("local", local),
     el("div", { class: "board-sep" }),
     el("div", { class: "label board-label", title: tr("Shared by {0}", host) }, icon("share"),
       el("span", { class: "board-name" }, tr("Shared · {0}", host)),
       state.sharedDown ? el("span", { class: "down" }, tr("unreachable")) : null),
     all("shared", shared),
-    ...shared.map(item("shared")),
+    ...list("shared", shared),
   );
 }
 
@@ -567,11 +588,16 @@ function toggleProjectMenu(p, button) {
   };
   drawRepos(p.repos);
   const rename = el("button", { onclick: () => startRename(p) }, icon("rename"), tr("Rename"));
+  // Archive only a project with no open task; Restore any archived project. A board without
+  // archiving, like a shared one on an older Kanzo, sends no archived_at.
+  const archived = Boolean(p.archived_at);
+  const archive = "archived_at" in p && (archived || !p.open) && el("button", { onclick: () => { closeMenu(); setArchived(p.slug, !archived); } },
+    icon(archived ? "restore" : "archive"), archived ? tr("Restore") : tr("Archive"));
   const remove = el("button", { class: "danger", onclick: () => { closeMenu(); deleteProject(p); } },
     icon("trash"), tr("Delete project"));
   const menu = el("div", { class: "menu", role: "menu", tabindex: "-1" },
     el("div", { class: "label" }, tr("Color")), swatches, el("div", { class: "label" }, tr("Repos")), repos,
-    el("div", { class: "sep" }), rename, remove);
+    el("div", { class: "sep" }), rename, archive, remove);
   document.body.append(menu);
   const r = button.getBoundingClientRect();
   const below = r.bottom + 4 + menu.offsetHeight <= innerHeight;
@@ -584,8 +610,12 @@ function toggleProjectMenu(p, button) {
 let renaming = null;
 let movingProject = null;
 const projectLine = el("div", { class: "drop-line" });
-const projectAfter = (y) => [...$("#nav").querySelectorAll("[data-slug]")]
-  .find((i) => { const r = i.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+// Past the last project, the line goes right under it: an Archived group or the other board comes next.
+const projectAfter = (y) => {
+  const items = [...$("#nav").querySelectorAll("[data-slug]")];
+  return items.find((i) => { const r = i.getBoundingClientRect(); return y < r.top + r.height / 2; })
+    || items[items.length - 1]?.nextSibling || null;
+};
 
 $("#nav").addEventListener("dragstart", (e) => {
   // Or it's text dragged out of the field renaming a project.
@@ -650,6 +680,14 @@ async function changeRepo(slug, method, repo) {
 async function pickColor(slug, color) {
   try {
     await api("PATCH", `/projects/${encodeURIComponent(slug)}`, { color });
+    await loadBoard();
+  } catch (err) { toast(err.message); }
+}
+
+// The selected project stays selected when it goes into the Archived group.
+async function setArchived(slug, archived) {
+  try {
+    await api("PATCH", `/projects/${encodeURIComponent(slug)}`, { archived });
     await loadBoard();
   } catch (err) { toast(err.message); }
 }
@@ -2006,7 +2044,8 @@ document.addEventListener("keydown", (e) => {
   }
   // Only in the installed app: in a browser tab, these keys belong to the browser.
   if (/^\d$/.test(e.key) && (e.metaKey || e.ctrlKey) && state.board && matchMedia("(display-mode: standalone)").matches) {
-    const { projects } = state.board;
+    // The numbers count the sidebar's rows, so the Archived group's projects have none.
+    const projects = state.board.projects.filter((p) => !outOfSight(p));
     const slug = e.key === "0" ? "all" : projects[e.key === "9" ? projects.length - 1 : e.key - 1]?.slug;
     e.preventDefault();
     if (slug) setProject(slug);
@@ -2105,19 +2144,25 @@ function fromBase64Url(text) {
 }
 
 // Registers the worker, and this browser with Kanzo. Again on every load while they're on, so
-// Kanzo learns it back if push.json was lost, and a new key gets a new subscription.
+// Kanzo learns it back if push.json was lost, and a new key or a subscription its push service
+// refused gets a new subscription.
 async function subscribe() {
   const worker = await navigator.serviceWorker.register("/sw.js");
   await navigator.serviceWorker.ready;
   const key = fromBase64Url((await api("GET", "/push", null, "local")).key);
+  const options = { userVisibleOnly: true, applicationServerKey: key };
+  const tell = (sub) => api("POST", "/push", { endpoint: sub.endpoint, lang: LANG }, "local");
   let sub = await worker.pushManager.getSubscription();
   const had = new Uint8Array(sub?.options?.applicationServerKey || []);
   if (sub && (had.length !== key.length || had.some((b, i) => b !== key[i]))) {
     await sub.unsubscribe();
     sub = null;
   }
-  if (!sub) sub = await worker.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-  await api("POST", "/push", { endpoint: sub.endpoint, lang: LANG }, "local");
+  if (!sub) sub = await worker.pushManager.subscribe(options);
+  if ((await tell(sub)).renew) {
+    await sub.unsubscribe();
+    await tell(await worker.pushManager.subscribe(options));
+  }
 }
 
 async function unsubscribe() {
@@ -2631,16 +2676,27 @@ const UPDATE_TEXT = {
   shared: { label: "Update shared board to {0}", button: "#update-shared" },
 };
 
-function showUpdate({ current, available }, board = "local") {
+function showUpdate({ current, available, command }, board = "local") {
   const button = $(UPDATE_TEXT[board].button);
   button.hidden = !available;
   if (!available) return;
   button.querySelector("span:last-child").textContent = tr(UPDATE_TEXT[board].label, available);
   button.title = board === "shared" ? tr("The shared board has {0}", current) : tr("You have {0}", current);
+  if (command) {
+    button.onclick = () => toast(howToUpdate(available, command, board));
+    return;
+  }
   const question = board === "shared"
     ? tr("Update the shared board from {0} to {1}? It restarts, which takes a few seconds.", current, available)
     : tr("Update Fuda from {0} to {1}? The board restarts, which takes a few seconds.", current, available);
   button.onclick = async () => { if (await ask(question)) installUpdate(available, board); };
+}
+
+// A host that Homebrew updates says how to update it, and its board then restarts by itself.
+function howToUpdate(available, command, board = "local") {
+  return board === "shared"
+    ? tr("Fuda {0} is out. To update the shared board, run {1} on its computer.", available, command)
+    : tr("Fuda {0} is out. Run {1} to update; the board restarts by itself.", available, command);
 }
 
 // Fuda publishes no releases, so there is nothing to check: it is updated from its source.

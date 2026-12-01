@@ -20,7 +20,7 @@
 > [!NOTE]
 > Bu, topluluk tarafından yapılmış bir çeviridir. En güncel bilgi için [İngilizce README](README.md)'ye bakın.
 
-Kanzo, tarayıcında çalışan bir kanban panosuyla bir MCP sunucusunu tek bir 4,7 MB'lık programda birleştirir; böylece sen ve kodlama ajanların aynı görevler üzerinde çalışırsınız: tek bir bilgisayarda ya da hepsinin paylaştığı tek bir panoda. Hesap yok, sunucu yok, kurulum yok: `kanzo` komutunu çalıştır, çalışır.
+Kanzo, tarayıcında çalışan bir kanban panosuyla bir MCP sunucusunu tek bir 5,0 MB'lık programda birleştirir; böylece sen ve kodlama ajanların aynı görevler üzerinde çalışırsınız: tek bir bilgisayarda ya da hepsinin paylaştığı tek bir panoda. Hesap yok, sunucu yok, kurulum yok: `kanzo` komutunu çalıştır, çalışır.
 
 Hiçbir dosyayı elle düzenlemezsin. Her şey şu üç yerden birinde yapılır:
 
@@ -51,6 +51,12 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/emanuele-em/kanzo/
 İkisi de Kanzo'yu `PATH`'ine ekler; bundan sonra açacağın terminallerde geçerli olur. Kurulumu yaptığın terminalde kullanmak için `source $HOME/.cargo/env` çalıştır (fish'te `env.fish`) ya da yeni bir terminal aç.
 
 Ya da [son sürümden](https://github.com/emanuele-em/kanzo/releases/latest) Windows zip dosyasını indir ve `kanzo.exe`'yi `PATH`'inde bulunan `bin` adlı bir klasöre koy, örneğin `%USERPROFILE%\.cargo\bin`: pano kendini yalnızca orada güncelleyebilir.
+
+macOS ve Linux'ta Homebrew ile de kurabilirsin; `brew upgrade kanzo` onu günceller:
+
+```sh
+brew install kanzo
+```
 
 Her sürüm GitHub tarafından imzalanır: indirdiğin dosyayı `gh attestation verify <dosya> --repo emanuele-em/kanzo` ile doğrula. Ya da Cargo ile:
 
@@ -92,7 +98,7 @@ Pano http://localhost:4242 adresinde açılır. Bütün kurulum bundan ibaret: i
 - **Bağlantılar:** göreve bir URL ver (örneğin pull request'i) ve kartından aç. Ajanlar bunu `url` ile ayarlar.
 - **Dosyalar:** bir açıklamada ya da yorumda `[ad](file:///yol)` editöründe açılır.
 - **Görev paneli:** boyutunu değiştirmek için sol kenarını sürükle ya da bütün pencereye genişlet. Varsayılana döndürmek için kenara çift tıkla.
-- **Kenar çubuğu:** aramanın yanındaki panel düğmesi onu simgelerine kadar daraltır. Listeyi yeniden sıralamak için bir projeyi sürükle; paylaşılan panoda bu herkes için geçerli olur.
+- **Kenar çubuğu:** aramanın yanındaki panel düğmesi onu simgelerine kadar daraltır. Listeyi yeniden sıralamak için bir projeyi sürükle; paylaşılan panoda bu herkes için geçerli olur. Açık görevi olmayan bir projeyi **⋯** menüsünden arşivleyebilirsin (**Archive**): diğerlerinin altındaki katlanmış **Archived** grubuna geçer ve görevlerini korur; yeniden açık bir görevi olana kadar ajanların `list_projects` listesinde görünmez. **Restore** onu geri getirir.
 - **Uygulama:** Chrome ya da Edge'de kenar çubuğunun altındaki **Install app** panoyu ayrı bir uygulama yapar. `⌘1`–`⌘8` bir proje seçer, `⌘9` sonuncusunu, `⌘0` hepsini. macOS'ta bundan sonra `kanzo`, varsayılan portta, sekme yerine bu uygulamayı açar.
 - **Güncellemeler:** yeni sürüm çıktığında kenar çubuğu bunu önerir. Tek tıkla kurulur.
 
@@ -323,7 +329,7 @@ Panodaki ayarlar:
 
 | | |
 | --- | --- |
-| Program | 4,7 MB, SQLite dahil |
+| Program | 5,0 MB, SQLite dahil |
 | Bellek | boştayken 5 MB, 3.000 görevle 12 MB |
 | Başlama | 3 ms |
 | 3.000 görevlik pano | tarayıcıda 17 ms'de yüklenir |
