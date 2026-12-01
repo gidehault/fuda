@@ -33,6 +33,7 @@ pub fn updated_by() -> Option<&'static str> {
 }
 
 /// The program itself: without Homebrew, no other path follows an update.
+#[cfg(unix)]
 pub fn lasting(exe: PathBuf) -> PathBuf {
     exe
 }
