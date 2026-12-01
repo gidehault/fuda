@@ -609,7 +609,7 @@ async fn push_key(Extension(push): Extension<Arc<Push>>) -> Response {
 }
 
 async fn push_add(Extension(push): Extension<Arc<Push>>, Json(b): Json<crate::push::Browser>) -> Response {
-    reply(blocking(move || push.add(b).map(|()| json!({}))).await)
+    reply(blocking(move || push.add(b).map(|added| json!({ "renew": !added }))).await)
 }
 
 #[derive(Deserialize)]
@@ -710,6 +710,9 @@ async fn create_project(State(home): Shared, Json(p): Json<NewProject>) -> Respo
 struct ProjectPatch {
     name: Option<String>,
     color: Option<String>,
+    /// true archives the project, false restores it. Open tasks do not stop it; they only
+    /// keep the project in sight (see `Project::out_of_sight`).
+    archived: Option<bool>,
 }
 
 async fn update_project(State(home): Shared, Path(slug): Path<String>, Json(p): Json<ProjectPatch>) -> Response {
@@ -720,6 +723,9 @@ async fn update_project(State(home): Shared, Path(slug): Path<String>, Json(p): 
         }
         if let Some(color) = &p.color {
             project = Some(s.set_project_color(&slug, color)?);
+        }
+        if let Some(archived) = p.archived {
+            project = Some(s.set_project_archived(&slug, archived)?);
         }
         project.map_or_else(|| s.find_project(&slug), Ok)
     })
@@ -1050,7 +1056,9 @@ async fn update_status(Query(q): Query<UpdateQuery>) -> Response {
     let now = q.now.is_some();
     let latest = blocking(move || update::latest(now)).await.ok().flatten();
     let available = latest.clone().filter(|v| update::newer(v));
-    Json(json!({ "current": update::CURRENT, "latest": latest, "available": available })).into_response()
+    let command = update::updated_by();
+    Json(json!({ "current": update::CURRENT, "latest": latest, "available": available, "command": command }))
+        .into_response()
 }
 
 async fn update_now(State(home): Shared) -> Reply {
@@ -1127,6 +1135,29 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
+
+    /// PATCHes the project `api` the way the board does and returns the JSON it answers with.
+    async fn patch_api(home: &Arc<Home>, body: serde_json::Value) -> serde_json::Value {
+        let patch = serde_json::from_value(body).unwrap();
+        let res = update_project(State(home.clone()), Path("api".into()), Json(patch)).await;
+        assert_eq!(res.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn patching_a_project_archives_and_restores_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = Arc::new(Home::open(tmp.path().to_path_buf()).unwrap());
+        home.store().unwrap().create_project("api", "", None).unwrap();
+
+        assert!(patch_api(&home, json!({})).await["archived_at"].is_null());
+        let archived = patch_api(&home, json!({ "archived": true })).await;
+        assert!(archived["archived_at"].is_string());
+        let colored = patch_api(&home, json!({ "color": "teal" })).await;
+        assert_eq!(colored["archived_at"], archived["archived_at"], "other changes keep it");
+        assert!(patch_api(&home, json!({ "archived": false })).await["archived_at"].is_null());
+    }
 
     #[test]
     fn changelog_is_for_this_version() {
@@ -1440,6 +1471,13 @@ mod tests {
             let guest = Some(IpAddr::from([192, 168, 1, 9]));
             assert_eq!(status(&home, Net::Sharing, &[], guest, &head("POST"), browser).await, "403");
             assert!(Push::load(&home).is_empty(), "a guest on the network adds nothing");
+
+            // One its push service refused is told to subscribe anew.
+            std::fs::write(home.dir.join(crate::push::FILE), r#"{"gone":["https://push.example/a"]}"#).unwrap();
+            let refused = crate::push::Browser { endpoint: "https://push.example/a".into(), lang: "en".into() };
+            let res = push_add(Extension(Arc::new(Push::load(&home))), Json(refused)).await;
+            let body = axum::body::to_bytes(res.into_body(), 1 << 10).await.unwrap();
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&body).unwrap(), json!({ "renew": true }));
 
             let (code, worker) = get_text(&home, "/sw.js", CancellationToken::new()).await;
             assert!(code == "200" && worker.contains("notificationclick"), "{code}");

@@ -17,7 +17,7 @@
   <a href="README.md">English</a> | 简体中文 | <a href="README.tr.md">Türkçe</a> | <a href="README.ja.md">日本語</a>
 </p>
 
-Kanzo 把浏览器里的看板和 MCP 服务器装进一个 4.7 MB 的程序，让你和你的编程智能体处理同一批任务：可以在一台电脑上，也可以让多台电脑共享一个看板。无需账号，无需服务器，无需配置：运行 `kanzo` 就能用。
+Kanzo 把浏览器里的看板和 MCP 服务器装进一个 5.0 MB 的程序，让你和你的编程智能体处理同一批任务：可以在一台电脑上，也可以让多台电脑共享一个看板。无需账号，无需服务器，无需配置：运行 `kanzo` 就能用。
 
 你永远不用手动编辑文件。所有操作都在这三个地方完成：
 
@@ -48,6 +48,12 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/emanuele-em/kanzo/
 两种方式都会把 Kanzo 加入 `PATH`，对之后新打开的终端生效。要在当前终端使用，请运行 `source $HOME/.cargo/env`（fish 中为 `env.fish`），或者打开一个新终端。
 
 也可以从[最新版本](https://github.com/emanuele-em/kanzo/releases/latest)下载 Windows zip，把 `kanzo.exe` 放到 `PATH` 中名为 `bin` 的文件夹里，比如 `%USERPROFILE%\.cargo\bin`：只有放在这里，看板才能自行更新。
+
+在 macOS 和 Linux 上也可以用 Homebrew 安装，之后用 `brew upgrade kanzo` 更新：
+
+```sh
+brew install kanzo
+```
 
 每个版本都由 GitHub 签名：可以用 `gh attestation verify <file> --repo emanuele-em/kanzo` 校验下载的文件。也可以用 Cargo 安装：
 
@@ -89,7 +95,7 @@ kanzo
 - **链接：** 给任务设置 URL，比如它的拉取请求，就能从卡片上打开。智能体通过 `url` 设置。
 - **文件：** 描述或评论中的 `[name](file:///path)` 会在你的编辑器中打开。
 - **任务面板：** 拖动左边缘可调整大小，也可以展开到整个窗口。双击边缘可恢复。
-- **侧边栏：** 搜索旁边的面板按钮可以把它折叠成图标。拖动项目可以调整列表顺序，对共享看板上的所有人生效。
+- **侧边栏：** 搜索旁边的面板按钮可以把它折叠成图标。拖动项目可以调整列表顺序，对共享看板上的所有人生效。没有未完成任务的项目可以在它的 **⋯** 菜单里**封存**：它会移到其他项目下方折叠的**已封存**分组，任务都保留；在它重新有未完成任务之前，智能体的 `list_projects` 不会列出它。**取消封存**可以把它放回去。
 - **应用：** 在 Chrome 或 Edge 中，点击侧边栏底部的 **Install app**，可以把看板变成独立的应用。`⌘1`–`⌘8` 选择项目，`⌘9` 选择最后一个，`⌘0` 选择全部。在 macOS 上，之后运行 `kanzo` 会打开这个应用而不是标签页（使用默认端口时）。
 - **更新：** 有新版本时，侧边栏会提示。点一下即可安装。
 
@@ -320,7 +326,7 @@ hosts = ["board.example.ts.net"]   # 本机反向代理对外使用的名称；�
 
 | | |
 | --- | --- |
-| 程序 | 4.7 MB，包含 SQLite |
+| 程序 | 5.0 MB，包含 SQLite |
 | 内存 | 空闲时 5 MB，3,000 个任务时 12 MB |
 | 启动 | 3 ms |
 | 3,000 个任务的看板 | 在浏览器中加载 17 ms |

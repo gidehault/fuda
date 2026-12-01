@@ -29,7 +29,7 @@
 >
 > **Custom columns:** in Settings, under Columns, add columns like QA between `todo` and `done`, move them, and delete them; a column that still holds tasks moves them first to a column you pick, in every project. Any column, the board's own included, takes a name (rename `doing` to "In progress"), a color and a WIP limit. The limit is a guide: the header shows the whole board's count against it, like `3/2`, in red once it's past, and nothing is ever refused. `todo`, `doing`, `review` and `done` keep their role for agents (`next_task` takes from `todo` and moves to `doing`, escalation goes to `review`, waiting tasks wait for `done`) and their place; agents leave added columns alone. Each column has a key that never changes, the name at creation in lowercase (`qa`): `status:qa` finds its tasks, agents move tasks there with `status: "qa"`, and once columns are added `list_projects` ends with a `Columns:` line naming every key. Columns follow the board through `fuda sync` and sharing; only the computer with the board changes them.
 
-Kanzo is a kanban board in your browser and an MCP server in one 4.7 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
+Kanzo is a kanban board in your browser and an MCP server in one 5.0 MB program, so you and your coding agents work on the same tasks: on one computer, or on one board shared by all of them. No account, no server, no setup: run `kanzo` and it works.
 
 You never edit a file. Everything is done in one of three places:
 
@@ -86,7 +86,7 @@ The board opens at http://localhost:4242. That's all the setup there is: the fir
 - **Links:** give a task a URL, like its pull request, and open it from its card. Agents set it with `url`.
 - **Files:** `[name](file:///path)` in a description or comment opens in your editor.
 - **Task panel:** drag its left edge to resize it, or expand it to the whole window. Double-click the edge to reset it.
-- **Sidebar:** the panel button beside search folds it to its icons. Drag a project to reorder the list, for everyone on a shared board.
+- **Sidebar:** the panel button beside search folds it to its icons. Drag a project to reorder the list, for everyone on a shared board. A project with no open tasks can be archived from its **⋯** menu: it moves to a folded **Archived** group under the others and keeps its tasks, and agents' `list_projects` leaves it out until it has an open task again. **Restore** brings it back.
 - **App:** in Chrome or Edge, **Install app** at the bottom of the sidebar makes the board an app of its own. `⌘1`–`⌘8` pick a project, `⌘9` the last one, `⌘0` all of them. On macOS, `kanzo` then opens it instead of a tab, on the default port.
 - **Updates:** Fuda does not update itself; rebuild it from source (see [Install](#install)).
 
@@ -317,7 +317,7 @@ Settings on the board:
 
 | | |
 | --- | --- |
-| Program | 4.7 MB, SQLite included |
+| Program | 5.0 MB, SQLite included |
 | Memory | 5 MB idle, 12 MB with 3,000 tasks |
 | Start | 3 ms |
 | Board of 3,000 tasks | 17 ms to load in the browser |
