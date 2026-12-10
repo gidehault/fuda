@@ -1175,9 +1175,7 @@ mod tests {
             assert!(
                 line.ends_with(')')
                     && (line.contains("](https://github.com/emanuele-em/kanzo/")
-                        || line.contains("](https://github.com/gidehault/fuda/")
-                        // The fork's first changes, merged before it became a GitHub fork of Kanzo.
-                        || line.contains("](https://github.com/gidehault/fuda-archive/")),
+                        || line.contains("](https://github.com/gidehault/fuda/")),
                 "should end with a link to its pull request or commit, after any `thanks @name`: {line}"
             );
         }
