@@ -14,7 +14,6 @@ Base du fork : `upstream/main` @ `27d698c` (2026-11-30, v0.4.3 + #96/#97), fusio
 - `origin` → https://github.com/gidehault/fuda, un vrai fork GitHub de Kanzo. Ne pas pousser ailleurs.
   Une PR ouverte depuis ce fork vise par défaut le dépôt parent : toujours passer
   `--repo gidehault/fuda --base main` (ou l'équivalent), jamais `emanuele-em/kanzo`.
-- `gidehault/fuda-archive` : l'ancien dépôt, d'avant le fork GitHub. Il garde les PR #2 à #6 des phases 0 à 4.
 
 ## Avant de commencer
 
